@@ -1,109 +1,110 @@
 # LinkedIn Networking Search
 
-LinkedIn Networking Search é uma extensão Chrome para prospecção e
-networking no LinkedIn com base em palavra-chave na headline.
+[English](README-ptbr.md)
 
-Ela varre sua rede ou o mercado, calcula afinidade dos perfis e entrega um
-painel operacional para triagem, status e notas de follow-up.
+![License](https://img.shields.io/github/license/sr00t3d/linkedin-network-search)  
+![Javascript](https://img.shields.io/badge/language-Javascript-green.svg)
 
-Versão atual: `0.1.1`
+<img width="700" src="linkedin-network-search-cover.webp" />
 
-## Links do projeto
+LinkedIn Networking Search is a Chrome extension for prospecting and networking on LinkedIn based on keyword matching in the headline.
 
-- Página do projeto: https://perciocastelo.com.br/projetos/linkedin-network-search.html
-- Post no blog: https://perciocastelo.com.br/blog/increase-your-linkedin-network-easy.html
-- Site: https://perciocastelo.com.br/
-- GitHub: https://github.com/sr00t3d/linkedin-network-search
-- Apoio/Doação: https://perciocastelo.com.br/doar.html
+It scans your network or the market, calculates profile affinity, and delivers an operational dashboard for screening, status tracking, and follow-up notes.
 
-## O que a extensão faz
+Current version: `0.1.1`
 
-A extensão ajuda você a encontrar perfis alinhados ao seu nicho por meio de
-match semântico da headline e score de afinidade.
+## Project Links
 
-Funcionalidades principais:
+- Project page: https://perciocastelo.com.br/projetos/linkedin-network-search.html  
+- Blog post: https://perciocastelo.com.br/blog/increase-your-linkedin-network-easy.html  
+- Website: https://perciocastelo.com.br/  
+- GitHub: https://github.com/sr00t3d/linkedin-network-search  
+- Support/Donation: https://perciocastelo.com.br/doar.html  
 
-- Dois contextos de operação:
-  - **Rede**: fluxo em seguidores/conexões.
-  - **Mercado**: fluxo em resultados de busca de pessoas.
-- Score de afinidade (`0-100`) por palavra-chave.
-- Lista compacta de leads com avatar, nome, headline, origem e ações.
-- Workflow de relacionamento por contato:
-  - `Novo`, `Contatado`, `Follow-up`, `Qualificado`.
-  - Notas por contato com modal próprio.
-- Operações de sessão:
-  - Exportar CSV e JSON.
-  - Copiar links visíveis.
-  - Limpar notas visíveis.
-  - Resetar status visíveis.
-- Ordenação e filtros para triagem rápida.
-- Barra de progresso e mini dashboard:
-  - Matches, escaneados, taxa de match, tempo, novos e repetidos.
-- Fila de ação (“Ação hoje”) para priorização de follow-up.
-- UI bilíngue PT/EN com preferência persistida.
+## What the extension does
 
-## URLs suportadas
+The extension helps you find profiles aligned with your niche through semantic headline matching and an affinity score.
 
-Use a extensão em uma destas páginas:
+Main features:
 
-- Modo Rede:
+- Two operating contexts:
+  - **Network**: flow within followers/connections.
+  - **Market**: flow within people search results.
+- Affinity score (`0-100`) per keyword.
+- Compact lead list with avatar, name, headline, source, and actions.
+- Relationship workflow per contact:
+  - `New`, `Contacted`, `Follow-up`, `Qualified`.
+  - Notes per contact with its own modal.
+- Session operations:
+  - Export CSV and JSON.
+  - Copy visible links.
+  - Clear visible notes.
+  - Reset visible statuses.
+- Sorting and filters for fast screening.
+- Progress bar and mini dashboard:
+  - Matches, scanned, match rate, time, new and repeated.
+- Action queue (“Action today”) for follow-up prioritization.
+- Bilingual PT/EN UI with persisted preference.
+
+## Supported URLs
+
+Use the extension on one of these pages:
+
+- Network Mode:
   - `https://www.linkedin.com/mynetwork/network-manager/people-follow/followers/`
-- Modo Mercado:
+- Market Mode:
   - `https://www.linkedin.com/search/results/people/?origin=FACETED_SEARCH&network=%5B%22S%22%2C%22O%22%5D`
 
-Se você abrir em outra URL do LinkedIn, os botões de modo ajudam a navegar
-para a rota correta.
+If you open it on another LinkedIn URL, the mode buttons help navigate to the correct route.
 
-## Instalação (modo desenvolvedor)
+## Installation (developer mode)
 
-Para instalar pela pasta do projeto:
+To install from the project folder:
 
-1. Abra `chrome://extensions/`.
-2. Ative **Modo do desenvolvedor**.
-3. Clique em **Carregar sem compactação**.
-4. Selecione a pasta do projeto.
-5. Abra o LinkedIn e execute a extensão.
+1. Open `chrome://extensions/`.
+2. Enable **Developer mode**.
+3. Click **Load unpacked**.
+4. Select the project folder.
+5. Open LinkedIn and run the extension.
 
-## Fluxo de uso recomendado
+## Recommended usage flow
 
-Use este fluxo no dia a dia:
+Use this workflow daily:
 
-1. Abra o LinkedIn no modo **Rede** ou **Mercado**.
-2. Abra o painel da extensão.
-3. Digite seu nicho (por exemplo: `talent`, `recruiter`, `cybersecurity`).
-4. Clique em **Buscar Network**.
-5. Revise os leads ordenados por afinidade.
-6. Atualize status e notas conforme a sua prospecção.
-7. Exporte ou copie links quando necessário.
+1. Open LinkedIn in **Network** or **Market** mode.
+2. Open the extension panel.
+3. Enter your niche (for example: `talent`, `recruiter`, `cybersecurity`).
+4. Click **Search Network**.
+5. Review leads sorted by affinity.
+6. Update status and notes according to your prospecting.
+7. Export or copy links when necessary.
 
-## Abordagem técnica
+## Technical approach
 
-A coleta usa estratégia híbrida:
+Data collection uses a hybrid strategy:
 
-- Tenta Voyager/API quando disponível.
-- Usa fallback por DOM quando houver bloqueio/instabilidade de endpoint.
-- Normaliza URLs de perfil antes de abrir/copiar.
-- Valida segurança de navegação (host e protocolo).
+- Attempts Voyager/API when available.
+- Uses DOM fallback when there is endpoint blocking/instability.
+- Normalizes profile URLs before opening/copying.
+- Validates navigation security (host and protocol).
 
-## Privacidade e dados
+## Privacy and data
 
-A extensão salva dados operacionais localmente em `chrome.storage.local`:
+The extension saves operational data locally in `chrome.storage.local`:
 
-- Preferências de UI (por exemplo, idioma e último nicho).
-- Metadados de contato (status e nota).
+- UI preferences (for example, language and last niche).
+- Contact metadata (status and note).
 
-Não existe backend obrigatório para operação local da extensão.
+There is no mandatory backend for local operation of the extension.
 
-## Limitações
+## Limitations
 
-Como o LinkedIn renderiza e pagina de forma dinâmica, o comportamento pode
-variar por conta/layout. O fallback por DOM existe para manter a varredura
-funcional quando a API não responde como esperado.
+As LinkedIn renders and paginates dynamically, behavior may vary due to account/layout. The DOM fallback exists to keep scanning functional when the API does not respond as expected.
 
-## Próximos passos
+## Next steps
 
-Roadmap recomendado após `0.1.1`:
+Recommended roadmap after `0.1.1`:
 
-1. Adicionar smoke tests automatizados para parsing de Rede e Mercado.
-2. Melhorar diagnóstico de sessão para cargas parciais.
-3. Adicionar opção de criptografia de notas locais.
+1. Add automated smoke tests for Network and Market parsing.
+2. Improve session diagnostics for partial loads.
+3. Add an option for local note encryption.
