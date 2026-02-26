@@ -1,6 +1,6 @@
 # LinkedIn Networking Search
 
-[English](README-ptbr.md)
+[Português](README-ptbr.md)
 
 ![License](https://img.shields.io/github/license/sr00t3d/linkedin-network-search)  
 ![Javascript](https://img.shields.io/badge/language-Javascript-green.svg)
