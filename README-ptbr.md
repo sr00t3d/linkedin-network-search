@@ -1,9 +1,8 @@
 # LinkedIn Networking Search
 
-[English](README.md)
+[EN](README.md)
 
-![Licença](https://img.shields.io/github/license/sr00t3d/linkedin-network-search)
-![Javascript](https://img.shields.io/badge/language-Javascript-green.svg)
+![Licença](https://img.shields.io/github/license/sr00t3d/linkedin-network-search) ![Javascript](https://img.shields.io/badge/language-javascript-green.svg)
 
 <img width="700" src="linkedin-network-search-cover.webp" />
 
@@ -60,6 +59,10 @@ Use a extensão em uma destas páginas:
 
 Se você abrir em outra URL do LinkedIn, os botões de modo ajudam a navegar
 para a rota correta.
+
+## Installation (modo usuário)
+
+Acesse em: https://chromewebstore.google.com/detail/blmbbckkbmapidbgapalcgkcmdiblbml
 
 ## Instalação (modo desenvolvedor)
 

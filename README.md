@@ -1,9 +1,8 @@
 # LinkedIn Networking Search
 
-[Português](README-ptbr.md)
+[BR](README-ptbr.md)
 
-![License](https://img.shields.io/github/license/sr00t3d/linkedin-network-search)  
-![Javascript](https://img.shields.io/badge/language-Javascript-green.svg)
+![License](https://img.shields.io/github/license/sr00t3d/linkedin-network-search) ![Javascript](https://img.shields.io/badge/language-javascript-green.svg)
 
 <img width="700" src="linkedin-network-search-cover.webp" />
 
@@ -56,6 +55,10 @@ Use the extension on one of these pages:
   - `https://www.linkedin.com/search/results/people/?origin=FACETED_SEARCH&network=%5B%22S%22%2C%22O%22%5D`
 
 If you open it on another LinkedIn URL, the mode buttons help navigate to the correct route.
+
+## Installation (user mode)
+
+Go to: https://chromewebstore.google.com/detail/blmbbckkbmapidbgapalcgkcmdiblbml
 
 ## Installation (developer mode)
 
