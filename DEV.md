@@ -1,146 +1,96 @@
-# LinkedIn Networking Search - DEV
+# LinkedIn Networking Search — DEV
 
-Este documento centraliza a especificacao tecnica, o status de implementacao e
-as decisoes do projeto. Use este arquivo como fonte unica para acompanhar o
-desenvolvimento e atualizar o time.
+Documento técnico do projeto. Última atualização: 20/12/2026 (v0.2.0).
 
-Ultima atualizacao: February 25, 2026
+## Visão geral
 
-## Visao geral
+Extensão de navegador (Manifest V3) que tria contatos do LinkedIn por
+palavra-chave na headline, com score de afinidade, mini-CRM local
+(status + nota), fila "Ação hoje" e exportação CSV/JSON/backup.
+100% local: nenhum servidor, nenhuma telemetria, sem senha.
 
-O LinkedIn Networking Search e um assistente de prospeccao que opera sobre a
-API Voyager do LinkedIn para identificar, filtrar e destacar contatos de alto
-valor com base em analise semantica de headlines.
+Publicada na Chrome Web Store:
+<https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml>
+(ID `blmbbckkbmapidbgapalcgkcmdiblbml`). Pacotes de Edge e Firefox são
+gerados pelo mesmo build; submissão é manual, com aprovação do dono.
 
-## Arquitetura de endpoints (Voyager API)
+## Arquitetura
 
-Os endpoints abaixo sao os alvos principais mapeados para o Script 2.
+| Arquivo | Papel |
+| --- | --- |
+| `background.js` | Service worker (Chrome/Edge) ou event page (Firefox). Abre/alterna o painel sem sequestrar a aba, badge de erro em falha de injeção. |
+| `shared.js` | Helpers puros testados: matcher/score, parser de consulta (OU + `-exclusão`), escape, validação de URL, backup, jitter e teto de consultas. Global `LNSShared` no navegador, `module.exports` no Node. |
+| `contentScript.js` | Painel injetado + scanners Rede/Mercado/DOM. Delega os helpers ao `shared.js` (cópias locais só como reserva). |
+| `contentScript.css` | Estilos do painel, prefixo `lns-`. |
+| `_locales/{pt_BR,en,es}` | Nome e descrição da loja por idioma. UI do painel é PT/EN. |
+| `tests/shared.test.mjs` | Testes com `node --test`, sem dependências. |
+| `build.js` | Gera `dist/*.zip` Chrome/Edge e Firefox (só runtime). |
+| `scripts/validate.mjs` | Valida manifest, locales, versões e arquivos. |
+| `store/` | Fichas PT/EN/ES, checklists de submissão, roteiro de capturas. |
 
-| Funcionalidade | Endpoint | Metodo | Detalhe crucial |
-| --- | --- | --- | --- |
-| Sessao | `/voyager/api/graphql?...voyagerIdentityDashProfiles` | `GET` | Extrai `memberIdentity` do usuario logado. |
-| Conexoes | `/voyager/api/relationships/dash/connections` | `GET` | Lista contatos de 1 grau (nome, headline e URN). |
-| Sugestoes | `/voyager/api/relationships/dash/itemCollections` | `GET` | Analisa perfis sugeridos na aba **My Network**. |
-| Tracking | `/rest/trackObserveApi/trackObserve` | `POST` | Monitorar uso para evitar padroes agressivos de automacao. |
+## Como a leitura funciona (transparente)
 
-## Sistema de autenticacao (CSRF)
+- **Rede**: consulta as conexões da própria sessão logada usando o
+  endpoint interno que o app web do LinkedIn usa
+  (`/voyager/api/relationships/dash/connections`, com CSRF da sessão).
+  Se a consulta direta falhar, lê os perfis visíveis na página.
+- **Mercado**: busca de pessoas do próprio LinkedIn (2º/3º grau),
+  lendo o HTML retornado e os dados embutidos na página.
+- Nenhuma ação é executada em nome do usuário: sem mensagens, sem
+  convites, sem cliques automáticos em perfis.
 
-Todas as requisicoes `fetch` para Voyager precisam incluir token CSRF.
+## Segurança e limites operacionais
 
-- Origem: cookie `JSESSIONID`.
-- Header obrigatorio: `csrf-token`.
-- Versao de protocolo: `x-restli-protocol-version: 2.0.0`.
-- Recomendacao: manter `credentials: "include"` nas chamadas.
+- Pausa com variação entre páginas em todos os scanners e teto de
+  **20 consultas/minuto** (janela deslizante) cobrindo Rede, Mercado
+  e enriquecimento de nomes.
+- Tetos por varredura com aviso visível ao usuário: 1.000 conexões
+  (Rede), 12–14 páginas (Mercado).
+- Permissões mínimas: `scripting` + `storage`, host só
+  `https://www.linkedin.com/*`. Sem `eval`, sem código remoto.
+- Links de perfil validados (https + host LinkedIn) antes de abrir/copiar.
+- Backup importado é saneado (chave, status, tamanho da nota) antes
+  de entrar no storage.
+- Notas e status ficam em texto plano no `chrome.storage.local`
+  (risco residual conhecido; criptografia opcional segue no roadmap).
 
-## Logica de inteligencia (matcher)
+## Roadmap
 
-O matcher prioriza resultados por nivel de afinidade com base na headline.
+### Fase 1: Core engine — feita (0.1.0)
+- [x] CSRF da sessão, fetch assíncrono, parser de conexões.
+- [x] Matcher por headline com score de afinidade.
 
-- Match exato (`100`): palavra-chave no inicio da headline ou cargo principal.
-- Match parcial (`70`): palavra-chave em subtitulo ou descricao curta.
-- Match negativo (`0`): perfil fora do nicho definido.
+### Fase 2: UI e destaque — feita (0.1.1)
+- [x] Painel com lista, KPIs, fila Ação hoje, mini-CRM, exportações.
+- [x] Destaque nos cards nativos desativado de propósito (estabilidade
+  do React do LinkedIn); painel é a interface oficial.
 
-### Parser de dados
+### Fase 3: Safety e speed — feita (0.2.0)
+- [x] Delays com variação entre páginas em todos os scanners.
+- [x] Teto de 20 consultas/minuto com janela deslizante.
+- [x] Aviso honesto de truncamento ao bater nos tetos.
+- [ ] Perfis de velocidade (Lento/Normal/Rápido) — só se houver demanda.
 
-Os dados chegam no array `included`. O parser deve filtrar itens com
-`$type = com.linkedin.voyager.dash.identity.profile.Profile` (e variantes
-`MiniProfile`, quando aplicavel) para montar os registros.
+### Próximos candidatos
+- [ ] Criptografia opcional das notas.
+- [ ] Smoke test ao vivo assistido a cada mudança grande do LinkedIn.
+- [ ] Filtro por empresa/localização e busca dentro das notas.
+- [ ] UI em espanhol (hoje a ficha é ES, o painel é PT/EN).
 
-## Especificacoes de UI/UX
+## Comandos
 
-Elementos planejados para a interface do script:
+```bash
+npm run check     # sintaxe
+npm test          # testes unitários
+npm run validate  # manifest + locales
+npm run build     # dist/ Chrome/Edge + Firefox
+```
 
-- **Radar search input**: campo na modal para definir a area de networking.
-- **Affinity badge**: etiqueta visual (`ALINHADO`) para perfis aderentes.
-- **Borda de destaque**: efeito azul neon `#00a0dc` para contatos filtrados.
+CI (`.github/workflows/ci.yml`) roda os quatro e sobe os zips como artefato.
 
-## Roadmap de implementacao
+## Ao entregar uma versão
 
-### Fase 1: Core engine
-
-- [x] Captura dinamica do `csrf-token`.
-- [x] Implementacao de `fetch` assincrono para Voyager (`connections`).
-- [x] Parser para extracao de nome e headline do `included`.
-
-### Fase 2: UI e destaque
-
-- [x] Injecao do campo de busca na modal.
-- [x] Funcao de highlight no DOM nativo do LinkedIn (cards da pagina).
-- [x] Affinity badge injetado nos cards nativos (modo Hunter).
-
-### Fase 3: Safety e speed
-
-- [ ] Herdar perfis de velocidade (Slow, Normal, Fast) da base Instagram.
-- [ ] Implementar delays randomicos entre paginas.
-- [ ] Limitar rate para no maximo 10 requisicoes por minuto.
-- [ ] Simular scroll humano para gatilhos naturais de carregamento.
-
-## Seguranca e limites operacionais
-
-- Aplicar rate limiting para reduzir risco de bloqueio temporario.
-- Evitar bursts de requests sem interacao do usuario.
-- Validar sessao e token antes de iniciar scans longos.
-- Tratar falhas HTTP (`401`, `403`, `429`) com mensagens claras na UI.
-
-## Estado atual da implementacao
-
-Implementado no repositorio em February 25, 2026:
-
-- Extensao adaptada para LinkedIn no `background.js`.
-- `host_permissions` com suporte a `https://www.linkedin.com/*`.
-- Scanner funcional em `contentScript.js` para conexoes Voyager.
-- UI basica para nicho + listagem de matches por afinidade.
-- Estilo dedicado em `contentScript.css`.
-- Fallback automatico para varredura via DOM quando Voyager retorna `400`.
-- Indicador visual de modo na UI (`Modo: Voyager` ou `Modo: DOM Fallback`).
-
-## Pendencias tecnicas imediatas
-
-- Dedupe de resultados por `publicIdentifier` para evitar repeticao entre paginas.
-- Captura opcional de `memberIdentity` via GraphQL de sessao.
-- Modo Hunter (destaque direto nos cards de sugestao).
-- Persistencia de filtros e historico em `chrome.storage`.
-
-## Historico de atualizacoes
-
-Use este bloco para manter rastreabilidade do desenvolvimento.
-
-### 2026-02-25
-
-- Criado `DEV.md` com especificacao consolidada do projeto.
-- Registrado status inicial do scanner e roadmap em 3 fases.
-- Mapeados endpoints Voyager e requisitos de autenticacao CSRF.
-- Implementado modo Hunter com destaque de cards nativos no LinkedIn.
-- Adicionado badge `ALINHADO` e borda neon `#00a0dc` para matches.
-- Adicionado dedupe por `publicIdentifier` no motor de matching.
-- Adicionado fallback de scanner por DOM para contas com erro `400` na API Voyager.
-- Adicionado indicador de modo de scan na toolbar da extensao.
-- Melhorado parser DOM (seletores amplos + fallback por ancestral) para aumentar cobertura de perfis.
-- Matcher atualizado com normalizacao de acentos e match parcial mais tolerante.
-- Matcher ajustado para reduzir falso positivo (tokenizacao minima e sem fuzzy por prefixo).
-- Extracao de nome/headline no fallback DOM mais estrita para evitar texto de UI como resultado.
-- Selecionador de link de perfil por score no card para reduzir URLs internas/404.
-- Upgrade de UI com KPIs de scan, abas por afinidade e cards com acoes (abrir/copiar link).
-- Ordenacao clicavel adicionada (Afinidade e Nome, com asc/desc).
-- Hotfix de compatibilidade: destaque no LinkedIn agora usa camada flutuante externa (sem mutar cards React).
-- Modo ultra-compatibilidade ativo: destaque apenas manual (sem observer continuo e sem auto-scroll agressivo).
-- Rollback de estabilidade: modo `scanner-only` ativo (sem destaque no DOM nativo) para reduzir risco de erro React.
-- Rollback aplicado: ordenacao clicavel removida para restaurar comportamento estavel da UI.
-- Reativada ordenacao clicavel (Afinidade/Nome) apos limitar execucao a URL suportada.
-- Extensao agora direciona automaticamente para `.../mynetwork/network-manager/people-follow/followers/`.
-- Auto-carregamento reforcado apos redirect via `background.js` (sem necessidade de segundo clique).
-- Cards agora exibem avatar (com fallback de iniciais).
-- Adicionado mini-CRM local: status por contato + nota persistidos em `chrome.storage`.
-- UI alinhada ao padrao do projeto base: links no header (Site/GitHub/Colaborar) e menu de acoes rapidas.
-- Acoes rapidas atuais: export CSV, export JSON, copiar links visiveis, limpar notas visiveis, resetar status visiveis.
-- Compactacao visual aplicada para maior densidade: fontes menores, cards mais baixos, toolbar/summary reduzidos e lista com mais area util.
-- Acoes e botoes receberam icones e labels curtos para leitura rapida no fluxo de prospeccao.
-
-## Como atualizar este arquivo
-
-Quando houver nova entrega:
-
-1. Atualize `Ultima atualizacao` no topo.
-2. Marque checkboxes do roadmap.
-3. Acrescente uma entrada no `Historico de atualizacoes` com data ISO.
-4. Registre riscos novos em `Seguranca e limites operacionais`.
+1. Atualizar `version` no `manifest.json` **e** no `package.json`.
+2. Entrada nova no `CHANGELOG.md` e nos textos de `store/`.
+3. `npm run check && npm test && npm run validate && npm run build`.
+4. Commit + push. Submissão às lojas é manual e aprovada pelo dono.

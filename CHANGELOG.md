@@ -1,0 +1,133 @@
+# Changelog — LinkedIn Networking Search
+
+## Versão 0.2.0 (20 de dezembro de 2026)
+
+Relançamento profissional: mesma ideia, acabamento de produto.
+
+### Segurança da sua conta
+
+- Pausa com variação entre todas as páginas da varredura da Rede
+  (antes era rajada sem pausa) e teto de 20 consultas por minuto
+  valendo para Rede, Mercado e enriquecimento de nomes.
+- Aviso visível e honesto quando a varredura para no teto
+  (1.000 conexões na Rede, 12–14 páginas no Mercado): você sabe
+  que parte ficou de fora, em vez de receber resultado parcial calado.
+- Descrição da loja alinhada ao comportamento real da extensão.
+
+### Uso no dia a dia
+
+- Clique no ícone não sequestra mais sua aba: fora das páginas
+  suportadas, abre uma aba nova. Segundo clique fecha/abre o painel.
+- Falha ao abrir agora mostra aviso no ícone, em vez de silêncio.
+- Erros em linguagem simples, dizendo o que fazer.
+- Guia rápido de primeiro uso dentro do painel.
+- Busca avançada do nicho: vírgula separa alternativas (OU) e
+  `-termo` exclui. Ex.: `devops, sre -junior`.
+- Backup do mini-CRM: exportar e importar status e notas em JSON.
+- Botão de diagnóstico que copia um relatório sem dado de contato.
+- Pedido de avaliação uma única vez, após a primeira varredura
+  concluída com resultado.
+
+### Engenharia e presença
+
+- Helpers puros em `shared.js`, testados com `node --test` (14 testes).
+- CI no GitHub Actions: sintaxe, testes, validação de manifest/locales
+  e geração dos pacotes como artefato.
+- Build reproduzível gerando zip limpo para Chrome/Edge e variante
+  Firefox (event page, id do Gecko, coleta de dados: nenhuma).
+- Nome e descrição em português, inglês e espanhol (`_locales`).
+- Versão exibida lida do manifest, sem duplicação manual.
+- README de verdade em inglês e português; devlog virou este changelog.
+
+## Versão 0.1.0 (25 de fevereiro de 2026)
+
+Primeira baseline funcional focada em colocar o scanner para rodar de ponta a
+ponta no LinkedIn.
+
+Entregas desta fase:
+
+- Overlay principal da extensão injetado no LinkedIn.
+- Campo de nicho e score de afinidade por headline.
+- Renderização da lista de leads com ações por linha.
+- Workflow de status e nota por contato.
+- Primeiras ações rápidas (exportação e cópia).
+- Tratamento inicial de contexto de página e redirecionamento.
+
+## Versão 0.1.1 (26 de fevereiro de 2026)
+
+Versão de estabilização com foco em confiabilidade, compactação da UI,
+segurança de URL, bilinguismo e produtividade operacional.
+
+### Scanner e coleta
+
+- Fluxo de dois contextos:
+  - **Rede** (`/mynetwork/.../followers/`)
+  - **Mercado** (`/search/results/people/...`)
+- Fallback DOM reforçado para sessões com `400` no Voyager.
+- Mais passes de varredura para reduzir resultados parciais.
+- Barra de progresso com texto de execução em tempo real.
+- Melhorias de parsing para layouts dinâmicos/ofuscados do LinkedIn.
+- Melhor extração de cards no modo mercado.
+
+### Identidade de lead e confiabilidade de perfil
+
+- Tratamento de identificadores opacos (`ACo...`) sem slug público direto.
+- Fluxo de resolução de nome com cache para contatos sem nome inicial.
+- Normalização de URL de perfil com fallback para URL de busca.
+- Validação rígida de segurança de URL (`https` + host LinkedIn) antes de
+  abrir/copiar links.
+
+### UI/UX
+
+- Modal reestruturada para layout mais compacto e foco em lista.
+- Avatar na linha do lead.
+- Hover e densidade visual melhorados nos cards.
+- Prévia de nota no card e rótulo **Editar nota** quando existir nota.
+- Feedback visual no botão de copiar link.
+- Modal de nota customizada com blur de fundo.
+- Botões de navegação rápida entre **Rede** e **Mercado**.
+
+### Produtividade
+
+- Menu de ações rápidas com:
+  - Exportar CSV
+  - Exportar JSON
+  - Copiar links visíveis
+  - Limpar notas visíveis
+  - Resetar status visíveis
+- Mini dashboard com:
+  - Matches
+  - Escaneados
+  - Taxa de match
+  - Tempo
+  - Visíveis
+  - Novos/Repetidos
+- Fila **Ação hoje** para priorização de follow-up.
+
+### Internacionalização
+
+- UI bilíngue PT/EN em labels e mensagens principais.
+- Preferência manual de idioma persistida em `chrome.storage.local`.
+- Ajustes de escrita em português (por exemplo, `ações`).
+
+### Manifesto e pacote
+
+- Versão da extensão atualizada para `0.1.1`.
+- Badge de versão da UI atualizado para `0.1.1`.
+- Permissões de host do Instagram removidas.
+- Escopo de host mantido apenas para LinkedIn:
+  - `https://www.linkedin.com/*`
+- Artefato de backup `contentScript.js.bak` removido do pacote.
+
+### Resumo de segurança
+
+Varredura estática de segurança concluída no código da extensão:
+
+- Nenhum achado crítico de XSS/RCE no fluxo atual.
+- Navegação/cópia de links protegida por validação de URL segura.
+- Campos renderizados na UI passam por escaping na composição HTML.
+
+Riscos residuais de baixo impacto:
+
+- Notas e status ficam em texto plano no storage local.
+- Varreduras agressivas podem acionar proteções anti-automação do LinkedIn.

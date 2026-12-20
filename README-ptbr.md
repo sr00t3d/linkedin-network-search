@@ -1,119 +1,72 @@
 # LinkedIn Networking Search
 
-[EN](README.md)
+Ache as pessoas certas na sua rede do LinkedIn sem rolar a tela por uma hora.
 
-![Licença](https://img.shields.io/github/license/sr00t3d/linkedin-network-search) ![Javascript](https://img.shields.io/badge/language-javascript-green.svg)
+Digite um nicho — `devops, sre -junior` — e a extensão varre suas conexões
+(ou a busca de pessoas), pontua cada headline contra o nicho e entrega uma
+lista organizada para trabalhar de verdade: status, notas, fila do dia e
+exportação em CSV/JSON.
 
-<img width="700" src="linkedin-network-search-cover.webp" />
+**Grátis, sem limite, sem senha, 100% local e código aberto.**
+Nada sai do seu navegador. Sem conta, sem servidor, sem rastreamento.
 
-LinkedIn Networking Search é uma extensão Chrome para prospecção e
-networking no LinkedIn com base em palavra-chave na headline.
+[Instalar na Chrome Web Store](https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml) ·
+[Página do projeto](https://perciocastelo.com.br/projetos/br/linkedin-network-search.html) ·
+[Privacidade](https://perciocastelo.com.br/projetos/linkedin-network-search/privacidade.html) ·
+[English](README.md)
 
-Ela varre sua rede ou o mercado, calcula afinidade dos perfis e entrega um
-painel operacional para triagem, status e notas de follow-up.
+## Como funciona
 
-Versão atual: `0.1.1`
+1. Clique no ícone da extensão. O painel abre na página de conexões
+   (**Rede**) ou na busca de pessoas (**Mercado**), em aba nova se precisar.
+2. Digite o nicho. Vírgula separa alternativas (OU) e `-termo` exclui:
+   `recrutador, talent acquisition -estagio`.
+3. Clique em **Buscar Network**. Os resultados vêm ordenados por
+   afinidade (0–100%).
+4. Trabalhe a lista: avance o status de cada contato
+   (Novo → Contatado → Follow-up → Qualificado), anote, copie links de
+   perfil, exporte CSV/JSON ou faça backup de status e notas em arquivo.
 
-## Links do projeto
+## O que ela não faz
 
-- Página do projeto: https://perciocastelo.com.br/projetos/linkedin-network-search.html
-- Post no blog: https://perciocastelo.com.br/blog/increase-your-linkedin-network-easy.html
-- Site: https://perciocastelo.com.br/
-- GitHub: https://github.com/sr00t3d/linkedin-network-search
-- Apoio/Doação: https://perciocastelo.com.br/doar.html
+Limites honestos, de propósito:
 
-## O que a extensão faz
+- Nunca envia mensagem, convite de conexão nem nada em seu nome.
+- Lê só o que a sua própria sessão logada no LinkedIn já pode ver,
+  usando os mesmos endpoints internos que o próprio LinkedIn usa,
+  com pausas entre páginas e teto de 20 consultas por minuto.
+- Uma varredura lê até 1.000 conexões (Rede) ou 12–14 páginas de
+  resultado (Mercado) e avisa claramente quando para no teto.
+- Status e notas ficam no armazenamento local do navegador. Exporte o
+  backup se for trocar de computador.
+- Sem afiliação com o LinkedIn ou a Microsoft.
 
-A extensão ajuda você a encontrar perfis alinhados ao seu nicho por meio de
-match semântico da headline e score de afinidade.
+## Privacidade
 
-Funcionalidades principais:
+Tudo roda local: pontuação, status e notas ficam no
+`chrome.storage.local`. A extensão fala só com `linkedin.com`, pede duas
+permissões (`scripting` para mostrar o painel, `storage` para guardar
+suas notas) e não envia nada para servidor nenhum — não existe servidor.
+Política completa:
+<https://perciocastelo.com.br/projetos/linkedin-network-search/privacidade.html>
 
-- Dois contextos de operação:
-  - **Rede**: fluxo em seguidores/conexões.
-  - **Mercado**: fluxo em resultados de busca de pessoas.
-- Score de afinidade (`0-100`) por palavra-chave.
-- Lista compacta de leads com avatar, nome, headline, origem e ações.
-- Workflow de relacionamento por contato:
-  - `Novo`, `Contatado`, `Follow-up`, `Qualificado`.
-  - Notas por contato com modal próprio.
-- Operações de sessão:
-  - Exportar CSV e JSON.
-  - Copiar links visíveis.
-  - Limpar notas visíveis.
-  - Resetar status visíveis.
-- Ordenação e filtros para triagem rápida.
-- Barra de progresso e mini dashboard:
-  - Matches, escaneados, taxa de match, tempo, novos e repetidos.
-- Fila de ação (“Ação hoje”) para priorização de follow-up.
-- UI bilíngue PT/EN com preferência persistida.
+## Desenvolvimento
 
-## URLs suportadas
+Sem dependências. Node 24+ para testes e empacotamento.
 
-Use a extensão em uma destas páginas:
+```bash
+npm run check     # checagem de sintaxe
+npm test          # testes unitários (node --test)
+npm run validate  # estrutura do manifest e dos locales
+npm run build     # dist/*.zip para Chrome/Edge e Firefox
+```
 
-- Modo Rede:
-  - `https://www.linkedin.com/mynetwork/network-manager/people-follow/followers/`
-- Modo Mercado:
-  - `https://www.linkedin.com/search/results/people/?origin=FACETED_SEARCH&network=%5B%22S%22%2C%22O%22%5D`
+- `shared.js` — helpers puros (matcher, consulta, validação de backup,
+  teto de consultas), compartilhados entre navegador e testes.
+- `contentScript.js` / `contentScript.css` — o painel injetado no LinkedIn.
+- `background.js` — abre/alterna o painel, sem sequestrar sua aba.
+- `store/` — textos das fichas (PT/EN/ES) e checklists de submissão.
 
-Se você abrir em outra URL do LinkedIn, os botões de modo ajudam a navegar
-para a rota correta.
+## Licença
 
-## Installation (modo usuário)
-
-Acesse em: https://chromewebstore.google.com/detail/blmbbckkbmapidbgapalcgkcmdiblbml
-
-## Instalação (modo desenvolvedor)
-
-Para instalar pela pasta do projeto:
-
-1. Abra `chrome://extensions/`.
-2. Ative **Modo do desenvolvedor**.
-3. Clique em **Carregar sem compactação**.
-4. Selecione a pasta do projeto.
-5. Abra o LinkedIn e execute a extensão.
-
-## Fluxo de uso recomendado
-
-Use este fluxo no dia a dia:
-
-1. Abra o LinkedIn no modo **Rede** ou **Mercado**.
-2. Abra o painel da extensão.
-3. Digite seu nicho (por exemplo: `talent`, `recruiter`, `cybersecurity`).
-4. Clique em **Buscar Network**.
-5. Revise os leads ordenados por afinidade.
-6. Atualize status e notas conforme a sua prospecção.
-7. Exporte ou copie links quando necessário.
-
-## Abordagem técnica
-
-A coleta usa estratégia híbrida:
-
-- Tenta Voyager/API quando disponível.
-- Usa fallback por DOM quando houver bloqueio/instabilidade de endpoint.
-- Normaliza URLs de perfil antes de abrir/copiar.
-- Valida segurança de navegação (host e protocolo).
-
-## Privacidade e dados
-
-A extensão salva dados operacionais localmente em `chrome.storage.local`:
-
-- Preferências de UI (por exemplo, idioma e último nicho).
-- Metadados de contato (status e nota).
-
-Não existe backend obrigatório para operação local da extensão.
-
-## Limitações
-
-Como o LinkedIn renderiza e pagina de forma dinâmica, o comportamento pode
-variar por conta/layout. O fallback por DOM existe para manter a varredura
-funcional quando a API não responde como esperado.
-
-## Próximos passos
-
-Roadmap recomendado após `0.1.1`:
-
-1. Adicionar smoke tests automatizados para parsing de Rede e Mercado.
-2. Melhorar diagnóstico de sessão para cargas parciais.
-3. Adicionar opção de criptografia de notas locais.
+Apache-2.0. Feito por [Percio Castelo](https://perciocastelo.com.br).
