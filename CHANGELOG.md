@@ -26,6 +26,14 @@ Relançamento profissional: mesma ideia, acabamento de produto.
   chegar na página, sem esperar o carregamento completo dela.
 - Diagnóstico sobrevive à navegação (guardado localmente, sem dado
   de contato) e toda saída de erro deixa um status final claro.
+- Leitura em ritmo de gente, sem espera à toa: a rolagem espera os
+  cards novos aparecerem em vez de dormir um tempo fixo, com piso
+  de 800–1.200 ms entre rolagens e passo um pouco maior. Nada de
+  consultas em paralelo nem de acelerar além do ritmo de leitura
+  rápida — proteger sua conta vale mais que ganhar segundos. Se o
+  LinkedIn pedir pausa (limite/bloqueio), a varredura para na hora
+  e mantém o que já foi lido. Identificador interno opaco não
+  aparece mais na lista, só o slug legível do perfil.
 
 ### Segurança da sua conta
 

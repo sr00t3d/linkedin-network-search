@@ -827,6 +827,128 @@
     };
   }
 
+
+  /**
+   * Ritmo da varredura — conta e termos mandam, velocidade é
+   * secundária (decisão do Percio em 20/12/2026). Nada aqui é
+   * paralelismo nem rajada: uma rolagem por vez, com piso de espera
+   * em ritmo de leitura rápida plausível (800–1.200 ms entre
+   * rolagens, nunca zero, nunca instantâneo) e teto de espera por
+   * passe. O ganho vem de não dormir à toa depois que os cards já
+   * chegaram e de um passo de rolagem um pouco maior — não de
+   * acelerar consultas nem de furar teto algum.
+   * Ganho recusado por risco de conta: piso de 350–600 ms e passo
+   * de 1,5–2x a tela dariam ~30–40% a mais de velocidade, mas
+   * pareceriam automação agressiva e poderiam pular cards da lista
+   * virtualizada. Ficou o conservador.
+   */
+  const SCAN_PACING = {
+    floorBaseMs: 800,
+    floorJitterMs: 400,
+    capBaseMs: 2800,
+    backoffFloorStepMs: 350,
+    backoffCapStepMs: 700,
+    maxFloorMs: 2400,
+    maxCapMs: 6000,
+    pollMs: 120,
+    stepViewportRatio: 1.2,
+    minStepPx: 320,
+  };
+
+  /** Passo de rolagem: 1,2x a altura visível (antes 0,82x). */
+  function scrollStepPx(clientHeight) {
+    const height = Math.max(0, Number(clientHeight) || 0);
+    return Math.max(SCAN_PACING.minStepPx, Math.floor(height * SCAN_PACING.stepViewportRatio));
+  }
+
+  /**
+   * Plano de espera após uma rolagem. Piso: tempo mínimo entre
+   * rolagens mesmo se os cards chegarem na hora (ritmo humano).
+   * Teto: se nada novo aparecer até lá, o passe conta como vazio e
+   * o próximo espera mais (backoff), até a regra de parada.
+   */
+  function scrollWaitPlan(noGrowthStreak, randomValue) {
+    const streak = Math.max(0, Math.floor(Number(noGrowthStreak) || 0));
+    const random = Math.min(0.999999, Math.max(0, Number(randomValue) || 0));
+    const floorMs = Math.min(
+      SCAN_PACING.maxFloorMs,
+      SCAN_PACING.floorBaseMs + streak * SCAN_PACING.backoffFloorStepMs
+        + Math.floor(random * SCAN_PACING.floorJitterMs)
+    );
+    const capMs = Math.min(
+      SCAN_PACING.maxCapMs,
+      SCAN_PACING.capBaseMs + streak * SCAN_PACING.backoffCapStepMs
+    );
+    return { floorMs, capMs: Math.max(capMs, floorMs), pollMs: SCAN_PACING.pollMs };
+  }
+
+  /** A espera pós-rolagem acabou? Cards novos + piso cumprido, ou teto, ou Parar. */
+  function shouldFinishScrollWait(input) {
+    if (input?.stopRequested) {
+      return true;
+    }
+    const elapsed = Math.max(0, Number(input?.elapsedMs) || 0);
+    const plan = input?.plan || scrollWaitPlan(0, 0.5);
+    if (elapsed >= plan.capMs) {
+      return true;
+    }
+    return Boolean(input?.newCards) && elapsed >= plan.floorMs;
+  }
+
+  /**
+   * Identificador opaco não é para a tela: ACoAA..., urn:... ou
+   * sequência longa sem hífen com dígitos. Continua interno
+   * (deduplicação/exportação); a linha secundária só mostra slug
+   * legível, ou nada.
+   */
+  function isOpaqueDisplayIdentifier(identifier) {
+    const raw = normalizeText(identifier);
+    if (!raw) {
+      return false;
+    }
+    if (/^urn:/i.test(raw) || isOpaquePublicIdentifier(raw)) {
+      return true;
+    }
+    const value = normalizePublicIdentifier(raw);
+    return /^[a-z0-9]+$/i.test(value) && value.length >= 20 && /\d/.test(value);
+  }
+
+  function identifierLabelForRow(row) {
+    const candidate = row?.publicIdentifier || row?.sourceIdentifier || "";
+    if (!candidate || isOpaqueDisplayIdentifier(candidate)) {
+      return "";
+    }
+    return normalizePublicIdentifier(candidate);
+  }
+
+  /**
+   * Simulação honesta de lista virtualizada para medir o desenho
+   * sem tocar conta real: a janela renderiza `renderWindowCards`
+   * cards, cada passe avança `stepCards` e os cards novos levam
+   * `cardArrivalMs` para aparecer. Antes: passo 0,82x + sono fixo
+   * médio de 1.250 ms. Depois: passo 1,2x + espera orientada a
+   * evento com piso médio de 1.000 ms (800 + metade do jitter).
+   * É modelo, não medição ao vivo.
+   */
+  function simulateVirtualListScan(input) {
+    const total = Math.max(0, Math.floor(Number(input?.totalProfiles) || 0));
+    const viewportCards = Math.max(1, Number(input?.viewportCards) || 10);
+    const renderWindowCards = Math.max(viewportCards, Number(input?.renderWindowCards) || viewportCards * 3);
+    const cardArrivalMs = Math.max(0, Number(input?.cardArrivalMs) || 250);
+    const run = (stepRatio, waitMs) => {
+      if (total <= renderWindowCards) {
+        return { passes: 1, simulatedMs: waitMs };
+      }
+      const stepCards = Math.max(1, viewportCards * stepRatio);
+      const passes = Math.ceil((total - renderWindowCards) / stepCards) + 1;
+      return { passes, simulatedMs: passes * waitMs };
+    };
+    const before = run(0.82, 1250);
+    const floorAvgMs = SCAN_PACING.floorBaseMs + SCAN_PACING.floorJitterMs / 2;
+    const after = run(SCAN_PACING.stepViewportRatio, Math.max(floorAvgMs, cardArrivalMs));
+    return { before, after, floorAvgMs };
+  }
+
   return {
     CONTACT_STATUS_ORDER,
     escapeHtml,
@@ -870,5 +992,12 @@
     shouldRenderProgressBatch,
     shouldAnnounceScanProgress,
     scanOutcome,
+    SCAN_PACING,
+    scrollStepPx,
+    scrollWaitPlan,
+    shouldFinishScrollWait,
+    isOpaqueDisplayIdentifier,
+    identifierLabelForRow,
+    simulateVirtualListScan,
   };
 });

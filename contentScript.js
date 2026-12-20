@@ -1876,6 +1876,11 @@
       if (!identifier || seen.has(identifier)) {
         continue;
       }
+      // Já lido nesta varredura: não reextrai o card inteiro a cada
+      // passe (a lista virtualizada repete a janela renderizada).
+      if (trackSeen && trackSeen.has(normalizeIdentifier(identifier))) {
+        continue;
+      }
 
       let card = anchor.closest(
         [
@@ -2006,10 +2011,12 @@
 
     if (!response.ok) {
       recordLastError(`market HTTP ${response.status}`);
-      throw new Error(t(
+      const httpError = new Error(t(
         "A busca no Mercado não respondeu agora. Aguarde um pouco, recarregue a página e tente de novo.",
         "The Market search did not answer right now. Wait a bit, reload the page, and try again."
       ));
+      httpError.httpStatus = response.status;
+      throw httpError;
     }
 
     const html = await response.text();
@@ -2037,7 +2044,7 @@
     }
   }
 
-  function collectProfilesFromEmbeddedJson(htmlText) {
+  function collectProfilesFromEmbeddedJson(htmlText, source = "Mercado") {
     const html = normalizeText(htmlText);
     if (!html) {
       return [];
@@ -2109,7 +2116,7 @@
         profileUrl: `https://www.linkedin.com/in/${encodeURIComponent(publicIdentifier)}/`,
         avatarUrl,
         degree: "",
-        source: "Mercado",
+        source,
         affinity,
       });
     }
@@ -2156,6 +2163,15 @@
         }
         fetchFailed = true;
         recordLastError(`market page=${page}: ${error instanceof Error ? error.message : String(error)}`);
+        // Sinal de limite/bloqueio da plataforma: para a varredura
+        // sem repetir a consulta e preserva o parcial já lido.
+        if (error?.httpStatus === 429 || error?.httpStatus === 403) {
+          state.truncationNotice = t(
+            "O LinkedIn pediu uma pausa, então parei a busca aqui para proteger sua conta. O que já foi lido ficou salvo nesta lista; tente de novo mais tarde.",
+            "LinkedIn asked for a pause, so I stopped the search here to protect your account. What was already read stays in this list; try again later."
+          );
+          updateNotice();
+        }
         break;
       }
 
@@ -2997,7 +3013,7 @@
     return out || "NA";
   }
 
-  function countDomProfileIdentifiers() {
+  function domProfileIdentifierSet() {
     const ids = new Set();
     const anchors = document.querySelectorAll('a[href*="/in/"]');
     anchors.forEach((anchor) => {
@@ -3009,7 +3025,11 @@
         ids.add(id);
       }
     });
-    return ids.size;
+    return ids;
+  }
+
+  function countDomProfileIdentifiers() {
+    return domProfileIdentifierSet().size;
   }
 
   function getBestScrollContainer() {
@@ -3070,7 +3090,7 @@
       return false;
     }
 
-    const step = Math.max(260, Math.floor(clientHeight * 0.82));
+    const step = Shared ? Shared.scrollStepPx(clientHeight) : Math.max(320, Math.floor(clientHeight * 1.2));
     const nextTop = Math.min(currentTop + step, Math.max(0, scrollHeight - clientHeight));
     if (nextTop <= currentTop + 2) {
       return false;
@@ -3082,9 +3102,64 @@
       target.scrollTo({ top: nextTop, behavior: "auto" });
     }
 
-    const jitter = 900 + Math.floor(Math.random() * 700);
-    await sleep(jitter);
     return true;
+  }
+
+  /**
+   * Espera orientada a evento após rolar: observa a página e só
+   * libera o próximo passe quando cards novos apareceram E o piso
+   * de ritmo humano foi cumprido (800–1.200 ms, com backoff se os
+   * passes vierem vazios). Sem cards novos até o teto, libera para
+   * o passe contar como vazio. Parar interrompe na hora.
+   * Uma rolagem por vez, sem paralelismo: é leitura da página que
+   * o próprio usuário abriu, em ritmo de leitura rápida plausível.
+   */
+  function waitForNewCards(knownIdentifiers, noGrowthStreak) {
+    const plan = Shared
+      ? Shared.scrollWaitPlan(noGrowthStreak, Math.random())
+      : { floorMs: 1000, capMs: 2800, pollMs: 120 };
+    const startedAt = Date.now();
+    return new Promise((resolve) => {
+      let observer = null;
+      let timer = null;
+      let finished = false;
+      const finish = () => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        if (observer) {
+          observer.disconnect();
+        }
+        if (timer) {
+          window.clearInterval(timer);
+        }
+        resolve();
+      };
+      let lastCheckAt = 0;
+      const check = () => {
+        // MutationObserver dispara muito na página do LinkedIn:
+        // conferir ids no máximo a cada pollMs, nunca em rajada.
+        if (Date.now() - lastCheckAt < plan.pollMs && !state.stopRequested) {
+          return;
+        }
+        lastCheckAt = Date.now();
+        const elapsedMs = Date.now() - startedAt;
+        const newCards = [...domProfileIdentifierSet()].some((id) => !knownIdentifiers.has(id));
+        const done = Shared
+          ? Shared.shouldFinishScrollWait({ elapsedMs, newCards, plan, stopRequested: state.stopRequested })
+          : state.stopRequested || elapsedMs >= plan.capMs || (newCards && elapsedMs >= plan.floorMs);
+        if (done) {
+          finish();
+        }
+      };
+      if (typeof MutationObserver !== "undefined" && document.body) {
+        observer = new MutationObserver(check);
+        observer.observe(document.body, { childList: true, subtree: true });
+      }
+      timer = window.setInterval(check, plan.pollMs);
+      check();
+    });
   }
 
   function formatIdentifierAsName(identifier) {
@@ -3143,6 +3218,30 @@
 
     unlockPageScroll();
     try {
+      // Colheita inicial sem rolar: perfis já presentes no HTML/JSON
+      // embutido da página que o usuário abriu, deduplicados com o
+      // que a leitura dos cards vai trazer nos passes seguintes.
+      if (!state.stopRequested) {
+        try {
+          const pageHtml = document.documentElement?.innerHTML || "";
+          const fromHtml = Shared?.extractProfilesFromHtml
+            ? Shared.extractProfilesFromHtml(pageHtml, state.targetArea, source).rows
+            : [];
+          const fromEmbedded = collectProfilesFromEmbeddedJson(pageHtml, source);
+          const initialRows = Shared
+            ? Shared.mergeProfileRows(fromHtml, fromEmbedded)
+            : [...fromHtml, ...fromEmbedded];
+          initialRows.forEach(upsertMatchRow);
+          state.matches = [...state.matchIndex.values()];
+          noteScannedProfiles(initialRows.map((row) => row.publicIdentifier || row.sourceIdentifier));
+          if (initialRows.length > 0) {
+            publishProgress();
+          }
+        } catch (_) {
+          // Colheita inicial é bônus: falha aqui não muda a leitura.
+        }
+      }
+
       for (let i = 0; i < maxScrollPasses; i += 1) {
         if (state.stopRequested) {
           break;
@@ -3175,6 +3274,7 @@
           break;
         }
 
+        const knownIdentifiers = domProfileIdentifierSet();
         const moved = await scrollOneStep(scrollContainer);
         if (!moved) {
           if (bottomRetries < 2) {
@@ -3185,6 +3285,7 @@
           break;
         }
         bottomRetries = 0;
+        await waitForNewCards(knownIdentifiers, noGrowth);
       }
 
       // Reserva: documento vivo rendeu zero, tenta o HTML da página.
@@ -3241,7 +3342,7 @@
 
     const profilePath = getSafeProfilePath(row);
     const displayName = getDisplayNameForRow(row);
-    const identifierLabel = row.publicIdentifier || row.sourceIdentifier || "perfil-via-busca";
+    const identifierLabel = Shared ? Shared.identifierLabelForRow(row) : "";
     const sourceLabel = row.source === "Mercado"
       ? t("Mercado", "Market")
       : row.source === "Ambos"
@@ -3268,7 +3369,7 @@
         </div>
         <div class="lns-row-bottom">
           <div class="lns-identifier">
-            ${escapeHtml(identifierLabel)}
+            ${identifierLabel ? escapeHtml(identifierLabel) : ""}
             <span class="lns-source-pill">${escapeHtml(sourceLabel)}</span>
             ${degreeLabel ? `<span class="lns-source-pill">${escapeHtml(degreeLabel)}</span>` : ""}
             <span class="lns-status-pill" data-status="${escapeHtml(meta.status)}">${escapeHtml(statusLabel)}</span>
