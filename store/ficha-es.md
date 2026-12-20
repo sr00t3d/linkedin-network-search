@@ -38,10 +38,12 @@ Lo que obtienes:
   la extensión.
 
 Cómo funciona, sin letra pequeña: la extensión lee solo lo que tu propia
-sesión iniciada en LinkedIn ya puede ver, usando los mismos endpoints
-internos que usa la propia aplicación web de LinkedIn, con pausas entre
-páginas y un tope de 20 consultas por minuto para no sobrecargar tu
-cuenta. Un escaneo lee hasta 1.000 conexiones (Red) o 12–14 páginas de
+sesión iniciada en LinkedIn ya puede ver: primero los perfiles de la
+propia página, desplazándose con calma. La consulta interna que usa la
+propia aplicación web de LinkedIn solo entra como complemento opcional
+cuando la página rinde poco; si falla, el escaneo termina con la lectura
+de la página. Pausas entre páginas y un tope de 20 consultas por minuto
+para no sobrecargar tu cuenta. Un escaneo lee hasta 1.000 conexiones (Red) o 12–14 páginas de
 resultados (Mercado) y avisa claramente cuando se detiene en ese tope.
 
 Lo que nunca hace: enviar mensajes, invitaciones de conexión ni nada en

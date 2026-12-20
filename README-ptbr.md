@@ -32,9 +32,12 @@ Nada sai do seu navegador. Sem conta, sem servidor, sem rastreamento.
 Limites honestos, de propósito:
 
 - Nunca envia mensagem, convite de conexão nem nada em seu nome.
-- Lê só o que a sua própria sessão logada no LinkedIn já pode ver,
-  usando os mesmos endpoints internos que o próprio LinkedIn usa,
-  com pausas entre páginas e teto de 20 consultas por minuto.
+- Lê só o que a sua própria sessão logada no LinkedIn já pode ver:
+  primeiro os perfis da própria página, rolando com calma. Só quando a
+  página rende pouco ela tenta o mesmo endpoint interno que o próprio
+  LinkedIn usa, como complemento opcional — se falhar, a varredura
+  conclui com o que a página deu. Pausas entre páginas e teto de 20
+  consultas por minuto o tempo todo.
 - Uma varredura lê até 1.000 conexões (Rede) ou 12–14 páginas de
   resultado (Mercado) e avisa claramente quando para no teto.
 - Status e notas ficam no armazenamento local do navegador. Exporte o

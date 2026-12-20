@@ -23,17 +23,23 @@ gerados pelo mesmo build; submissão é manual, com aprovação do dono.
 | `contentScript.js` | Painel injetado + scanners Rede/Mercado/DOM. Delega os helpers ao `shared.js` (cópias locais só como reserva). |
 | `contentScript.css` | Estilos do painel, prefixo `lns-`. |
 | `_locales/{pt_BR,en,es}` | Nome e descrição da loja por idioma. UI do painel é PT/EN. |
-| `tests/shared.test.mjs` | Testes com `node --test`, sem dependências. |
+| `tests/*.test.mjs` | Testes com `node --test`, sem dependências (23). |
 | `build.js` | Gera `dist/*.zip` Chrome/Edge e Firefox (só runtime). |
 | `scripts/validate.mjs` | Valida manifest, locales, versões e arquivos. |
 | `store/` | Fichas PT/EN/ES, checklists de submissão, roteiro de capturas. |
 
 ## Como a leitura funciona (transparente)
 
-- **Rede**: consulta as conexões da própria sessão logada usando o
-  endpoint interno que o app web do LinkedIn usa
-  (`/voyager/api/relationships/dash/connections`, com CSRF da sessão).
-  Se a consulta direta falhar, lê os perfis visíveis na página.
+- **Rede** (inversão de dependência, 20/12/2026): caminho principal é
+  a leitura da página — cards ancorados em links `/in/<id>`, rolagem
+  automática com jitter, teto de 1.000 perfis e parada sem perfis
+  novos. O endpoint interno
+  (`/voyager/api/relationships/dash/connections`, CSRF da sessão) é só
+  acelerador opcional quando a página rende menos de 200 perfis:
+  uma tentativa por página, falha invisível ao usuário (registrada no
+  diagnóstico persistido, sem dado de contato), 401/403/429 param as
+  consultas diretas na sessão e a leitura da página conclui mesmo
+  assim.
 - **Mercado**: busca de pessoas do próprio LinkedIn (2º/3º grau),
   lendo o HTML retornado e os dados embutidos na página.
 - Nenhuma ação é executada em nome do usuário: sem mensagens, sem

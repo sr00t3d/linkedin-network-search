@@ -35,9 +35,11 @@ O que você ganha:
   extensão faz.
 
 Como funciona, sem letra miúda: a extensão lê apenas o que a sua própria
-sessão logada no LinkedIn já pode ver, usando os mesmos endpoints internos
-que o app web do LinkedIn usa, com pausas entre páginas e teto de 20
-consultas por minuto para não sobrecarregar sua conta. Uma varredura lê até
+sessão logada no LinkedIn já pode ver: primeiro os perfis da própria
+página, rolando com calma. A consulta interna que o próprio LinkedIn usa
+só entra como complemento opcional quando a página rende pouco — se ela
+falhar, a varredura conclui com a leitura da página. Pausas entre páginas
+e teto de 20 consultas por minuto para não sobrecarregar sua conta. Uma varredura lê até
 1.000 conexões (Rede) ou 12–14 páginas de resultado (Mercado) e avisa
 claramente quando para nesse teto.
 

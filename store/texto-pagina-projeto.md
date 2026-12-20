@@ -20,8 +20,10 @@ e exportação em CSV/JSON, com backup de status e notas em arquivo.
 Grátis, sem limite, sem senha, 100% local e código aberto. Nada sai do
 seu navegador: sem conta, sem servidor, sem rastreamento. Ela nunca envia
 mensagens nem convites em seu nome; lê só o que a sua sessão logada já
-pode ver, com pausas entre páginas e teto de consultas por minuto para
-proteger sua conta.
+pode ver — primeiro os perfis da própria página; a consulta interna do
+LinkedIn só complementa quando a página rende pouco e, se falhar, a
+varredura conclui com a leitura da página. Pausas entre páginas e teto
+de consultas por minuto para proteger sua conta.
 
 - Instalar: https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml
 - Código-fonte: https://github.com/sr00t3d/linkedin-network-search

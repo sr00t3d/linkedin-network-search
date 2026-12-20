@@ -37,9 +37,12 @@ What you get:
 - **Open source** (Apache-2.0): anyone can audit what the extension does.
 
 How it works, no fine print: the extension reads only what your own
-signed-in LinkedIn session can already see, using the same internal
-endpoints the LinkedIn web app itself uses, with pauses between pages
-and a cap of 20 requests per minute so your account is not overloaded.
+signed-in LinkedIn session can already see: first the profiles on the
+page itself, scrolling gently. The internal lookup the LinkedIn web app
+itself uses only joins as an optional complement when the page yields
+too little — if it fails, the scan still finishes with the page reading.
+Pauses between pages and a cap of 20 requests per minute so your account
+is not overloaded.
 One scan reads up to 1,000 connections (Network) or 12–14 result pages
 (Market) and clearly tells you when it stops at that cap.
 

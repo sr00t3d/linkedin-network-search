@@ -4,6 +4,19 @@
 
 Relançamento profissional: mesma ideia, acabamento de produto.
 
+### Leitura que não depende de contrato interno
+
+- A varredura da Rede agora lê primeiro os perfis da própria página,
+  rolando com calma (teto de 1.000 perfis, parada quando não surgem
+  perfis novos, aviso honesto se parar no teto). A consulta direta
+  interna virou complemento opcional, só quando a página rende pouco:
+  se o LinkedIn mudar o contrato dela, a varredura conclui com a
+  leitura da página, sem erro na sua cara.
+- Painel reabre sozinho ao trocar entre Rede e Mercado pelos botões
+  do painel, já no modo certo e com o nicho preservado.
+- Diagnóstico sobrevive à navegação (guardado localmente, sem dado
+  de contato) e toda saída de erro deixa um status final claro.
+
 ### Segurança da sua conta
 
 - Pausa com variação entre todas as páginas da varredura da Rede
@@ -30,7 +43,7 @@ Relançamento profissional: mesma ideia, acabamento de produto.
 
 ### Engenharia e presença
 
-- Helpers puros em `shared.js`, testados com `node --test` (14 testes).
+- Helpers puros em `shared.js`, testados com `node --test` (23 testes).
 - CI no GitHub Actions: sintaxe, testes, validação de manifest/locales
   e geração dos pacotes como artefato.
 - Build reproduzível gerando zip limpo para Chrome/Edge e variante

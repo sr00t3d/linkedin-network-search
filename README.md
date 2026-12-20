@@ -31,9 +31,12 @@ Nothing leaves your browser. No account, no server, no tracking.
 Honest limits, on purpose:
 
 - It never sends messages, connection requests, or anything else for you.
-- It reads only what your own signed-in LinkedIn session can already see,
-  using the same internal endpoints the LinkedIn web app itself uses,
-  with pauses between pages and a cap of 20 requests per minute.
+- It reads only what your own signed-in LinkedIn session can already see:
+  first the profiles on the page itself, scrolling gently. Only when the
+  page yields too little does it try the same internal endpoint the
+  LinkedIn web app uses, as an optional complement — if that fails, the
+  scan still finishes with what the page gave. Pauses between pages and
+  a cap of 20 requests per minute throughout.
 - A scan reads up to 1,000 connections (Network) or 12–14 result pages
   (Market) and tells you clearly when it stops at the cap.
 - Statuses and notes live in your browser's local storage. Export the
