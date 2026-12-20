@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<title>Fixture local — LinkedIn Networking Search (dados fictícios)</title>
+<!--
+  Harness de captura: roda o shared.js + contentScript.js + CSS reais
+  com dados 100% fictícios e fetch simulado. NÃO é o LinkedIn de verdade
+  e nenhum contato real aparece aqui. Uso: gerar as capturas da loja
+  sem expor pessoas reais. Parâmetros: ?lang=pt|en
+-->
+<link rel="stylesheet" href="/contentScript.css" />
+<style>
+  body { margin: 0; font-family: sans-serif; background: #f4f2ee; color: #333; }
+  .fake-topbar { background: #fff; padding: 12px 24px; font-weight: 700; color: #0a66c2; }
+  .fake-card { background: #fff; margin: 24px; padding: 24px; border-radius: 8px; max-width: 720px; }
+</style>
+<script>
+  // Página "de seguidores" para o scanner reconhecer o contexto Rede.
+  const params = new URLSearchParams(location.search);
+  history.replaceState({}, "", "/mynetwork/network-manager/people-follow/followers/");
+  const lang = params.get("lang") === "en" ? "en" : "pt";
+
+  Object.defineProperty(document, "cookie", {
+    get: () => 'JSESSIONID="fixture-token"',
+  });
+
+  const prefs = {
+    targetArea: "devops, sre -junior",
+    lang,
+    sourceMode: "network",
+    onboardingDismissed: true,
+    reviewDismissed: true,
+    completedScans: 3,
+  };
+  window.__lnsChromeStub = {
+    runtime: {
+      getManifest: () => ({ version: "0.2.0" }),
+      onMessage: { addListener: () => {} },
+    },
+    storage: {
+      local: {
+        get: (keys, cb) => cb({ lns_ui_prefs_v1: prefs, lns_contact_meta_v1: {
+          "ana-exemplo": { status: "qualificado", note: lang === "en" ? "Talk on Tuesday" : "Falar na terça" },
+          "bruno-exemplo": { status: "contatado", note: "" },
+        } }),
+        set: (data, cb) => cb && cb(),
+      },
+    },
+  };
+  try {
+    Object.defineProperty(window, "chrome", { value: window.__lnsChromeStub, configurable: true });
+  } catch (e) {
+    try { window.chrome.runtime = window.__lnsChromeStub.runtime; } catch (_) {}
+    try { window.chrome.storage = window.__lnsChromeStub.storage; } catch (_) {}
+  }
+
+  const people = [
+    ["Ana", "Exemplo", "DevOps Engineer | Kubernetes | AWS", "ana-exemplo"],
+    ["Bruno", "Exemplo", "SRE | Observability | Linux", "bruno-exemplo"],
+    ["Carla", "Exemplo", "DevOps Architect | Cloud Native", "carla-exemplo"],
+    ["Diego", "Exemplo", "Platform Engineer | DevOps | Terraform", "diego-exemplo"],
+    ["Elisa", "Exemplo", "SRE Manager | Reliability", "elisa-exemplo"],
+    ["Fabio", "Exemplo", "DevOps Junior | Suporte", "fabio-exemplo"],
+    ["Gabi", "Exemplo", "Product Designer | UX", "gabi-exemplo"],
+    ["Heitor", "Exemplo", "DevSecOps | DevOps | Security", "heitor-exemplo"],
+  ];
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (url) => {
+    if (String(url).startsWith("/")) {
+      return realFetch(url);
+    }
+    if (String(url).includes("/in/")) {
+      return { ok: true, status: 200, url: String(url), text: async () => "<title>Perfil Exemplo | LinkedIn</title>", json: async () => ({}) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      url: String(url),
+      text: async () => "{}",
+      json: async () => ({
+        included: people.map(([firstName, lastName, headline, publicIdentifier]) => ({
+          $type: "com.linkedin.voyager.dash.identity.profile.Profile",
+          firstName, lastName, headline, publicIdentifier,
+        })),
+      }),
+    };
+  };
+</script>
+</head>
+<body>
+  <div class="fake-topbar">LinkedIn — fixture local com dados fictícios</div>
+  <div class="fake-card">Página simulada apenas como fundo da captura. Nenhum dado real.</div>
+  <script src="/shared.js"></script>
+  <script>
+    // O window.chrome do navegador e congelado fora de extensao; entao o
+    // content script real roda com o stub injetado como parametro.
+    fetch("/contentScript.js")
+      .then((r) => r.text())
+      .then((code) => {
+        new Function("chrome", code)(window.__lnsChromeStub);
+        setTimeout(() => {
+          document.querySelector("#lns-search-btn")?.click();
+        }, 350);
+      });
+  </script>
+</body>
+</html>

@@ -2886,7 +2886,11 @@
       const profilePath = getSafeProfilePath(row);
       const displayName = getDisplayNameForRow(row);
       const identifierLabel = row.publicIdentifier || row.sourceIdentifier || "perfil-via-busca";
-      const sourceLabel = row.source || t("Rede", "Network");
+      const sourceLabel = row.source === "Mercado"
+        ? t("Mercado", "Market")
+        : row.source === "Ambos"
+          ? t("Ambos", "Both")
+          : t("Rede", "Network");
       const degreeLabel = normalizeText(row.degree || "");
       const meta = getMetaForRow(row);
       const statusLabel = getStatusLabel(meta.status);

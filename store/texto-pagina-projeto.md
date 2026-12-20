@@ -1,0 +1,56 @@
+# Texto para a página de projeto do site (passar ao FIXSITE)
+
+Substitui o texto genérico atual de
+`/projetos/br/linkedin-network-search.html` e
+`/projetos/en/linkedin-network-search.html`. Não editar o site a partir
+daqui; este arquivo é a entrega para o chat dono do site.
+
+---
+
+## PT — LinkedIn Networking Search
+
+Extensão de navegador que acha as pessoas certas na sua rede do LinkedIn
+sem você rolar a tela por uma hora.
+
+Você digita um nicho — `devops, sre -junior` — e ela varre suas conexões
+(ou a busca de pessoas), pontua cada cargo contra o nicho e entrega uma
+lista organizada para trabalhar: status por contato, notas, fila do dia
+e exportação em CSV/JSON, com backup de status e notas em arquivo.
+
+Grátis, sem limite, sem senha, 100% local e código aberto. Nada sai do
+seu navegador: sem conta, sem servidor, sem rastreamento. Ela nunca envia
+mensagens nem convites em seu nome; lê só o que a sua sessão logada já
+pode ver, com pausas entre páginas e teto de consultas por minuto para
+proteger sua conta.
+
+- Instalar: https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml
+- Código-fonte: https://github.com/sr00t3d/linkedin-network-search
+- Privacidade: https://perciocastelo.com.br/projetos/linkedin-network-search/privacidade.html
+
+Capturas sugeridas: `store/capturas/captura-pt-1280x800.png` do repo
+(dados fictícios, nenhum contato real).
+
+---
+
+## EN — LinkedIn Networking Search
+
+Browser extension that finds the right people in your LinkedIn network
+without an hour of scrolling.
+
+Type a niche — `devops, sre -junior` — and it scans your connections (or
+people search), scores every headline against the niche, and gives you an
+organized list to work: status per contact, notes, a today queue, and
+CSV/JSON export, with status and notes backup to a file.
+
+Free, unlimited, no password, 100% local, and open source. Nothing leaves
+your browser: no account, no server, no tracking. It never sends messages
+or connection requests on your behalf; it reads only what your signed-in
+session can already see, with pauses between pages and a per-minute
+request cap to protect your account.
+
+- Install: https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml
+- Source code: https://github.com/sr00t3d/linkedin-network-search
+- Privacy: https://perciocastelo.com.br/projetos/linkedin-network-search/privacidade.html
+
+Suggested screenshot: `store/capturas/captura-en-1280x800.png` from the
+repo (fictitious data, no real contacts).

@@ -958,7 +958,8 @@ body.lns-page-scroll-locked {
 }
 
 .lns-query-hint {
-  margin: 6px 2px 0;
+  grid-column: 1 / -1;
+  margin: 2px 2px 0;
   color: #5c6878;
   font-size: 12px;
   font-weight: 500;
