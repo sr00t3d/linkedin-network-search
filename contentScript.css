@@ -951,3 +951,67 @@ body.lns-page-scroll-locked {
     grid-template-columns: 1fr;
   }
 }
+
+/* 0.2.0: dica de consulta, onboarding, aviso de truncamento, avaliacao */
+#lns-overlay [hidden] {
+  display: none !important;
+}
+
+.lns-query-hint {
+  margin: 6px 2px 0;
+  color: #5c6878;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.lns-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid #c6d5ea;
+  border-radius: 12px;
+  background: #f2f7ff;
+  color: #223754;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.lns-banner-warn {
+  border-color: #f3d19a;
+  background: #fff8ec;
+  color: #6b4e12;
+}
+
+.lns-banner-review {
+  border-color: #bfe3c8;
+  background: #f0fdf4;
+  color: #14532d;
+}
+
+.lns-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lns-banner-actions {
+  display: flex;
+  gap: 8px;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+
+.lns-banner .lns-btn {
+  flex: 0 0 auto;
+  text-decoration: none;
+}
+
+@media (max-width: 760px) {
+  .lns-banner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

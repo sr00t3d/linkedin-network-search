@@ -54,6 +54,14 @@
       percent: 0,
       label: "",
     },
+    uiPrefs: {},
+    onboardingDismissed: false,
+    reviewDismissed: false,
+    completedScans: 0,
+    hasScanned: false,
+    lastError: "",
+    truncationNotice: "",
+    requestTimestamps: [],
   };
   const scrollLockState = {
     locked: false,
@@ -74,7 +82,16 @@
   };
   const TARGET_NETWORK_URL = "https://www.linkedin.com/mynetwork/network-manager/people-follow/followers/";
   const TARGET_MARKET_URL = "https://www.linkedin.com/search/results/people/?origin=FACETED_SEARCH&network=%5B%22S%22%2C%22O%22%5D";
-  const APP_VERSION = "0.1.1";
+  const Shared = typeof globalThis !== "undefined" ? globalThis.LNSShared : null;
+  const APP_VERSION = (() => {
+    try {
+      return chrome.runtime.getManifest().version || "";
+    } catch (_) {
+      return "";
+    }
+  })();
+  const STORE_URL = "https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml";
+  const MAX_REQUESTS_PER_MINUTE = 20;
   const BROWSER_LOCALE = String((navigator.language || "pt-BR")).toLowerCase();
   function isEnglishUi() {
     if (state.lang === "en") {
@@ -86,6 +103,22 @@
     return BROWSER_LOCALE.startsWith("en");
   }
   const t = (pt, en) => (isEnglishUi() ? en : pt);
+  // Helpers puros vem do shared.js (testado); as copias locais abaixo
+  // ficam só como reserva se a injecao do shared falhar.
+  if (Shared) {
+    escapeHtml = Shared.escapeHtml;
+    normalizeText = Shared.normalizeText;
+    normalizeForMatch = Shared.normalizeForMatch;
+    tokenizeWords = Shared.tokenizeWords;
+    normalizeIdentifier = Shared.normalizeIdentifier;
+    decodeUriComponentSafe = Shared.decodeUriComponentSafe;
+    normalizePublicIdentifier = Shared.normalizePublicIdentifier;
+    isOpaquePublicIdentifier = Shared.isOpaquePublicIdentifier;
+    isLikelyPublicIdentifier = Shared.isLikelyPublicIdentifier;
+    calculateScore = Shared.calculateScore;
+    toCsvValue = Shared.toCsvValue;
+    isSafeLinkedInNavigableUrl = (url) => Shared.isSafeLinkedInUrl(url, window.location.origin);
+  }
   function getUiLabels() {
     return {
       searchIdle: t("Buscar Network", "Search Network"),
@@ -174,6 +207,7 @@
     if (!prefs || typeof prefs !== "object") {
       return;
     }
+    state.uiPrefs = { ...prefs };
     const savedTarget = normalizeText(prefs.targetArea);
     if (savedTarget) {
       state.targetArea = savedTarget;
@@ -182,6 +216,12 @@
     if (savedLang === "pt" || savedLang === "en" || savedLang === "auto") {
       state.lang = savedLang;
     }
+    if (prefs.sourceMode === "market" || prefs.sourceMode === "network") {
+      state.sourceMode = prefs.sourceMode;
+    }
+    state.onboardingDismissed = prefs.onboardingDismissed === true;
+    state.reviewDismissed = prefs.reviewDismissed === true;
+    state.completedScans = Math.max(0, Number(prefs.completedScans) || 0);
   }
 
   async function saveUiPrefs() {
@@ -190,9 +230,15 @@
       return;
     }
     const payload = {
+      ...state.uiPrefs,
       targetArea: state.targetArea,
       lang: state.lang,
+      sourceMode: state.sourceMode,
+      onboardingDismissed: state.onboardingDismissed,
+      reviewDismissed: state.reviewDismissed,
+      completedScans: state.completedScans,
     };
+    state.uiPrefs = payload;
     await new Promise((resolve) => {
       storage.set({ [UI_PREFS_STORAGE_KEY]: payload }, () => resolve());
     });
@@ -514,9 +560,9 @@
 
   function getScanModeLabel() {
     if (state.sourceMode === "market") {
-      return t("Modo: Mercado (auto)", "Mode: Market (auto)");
+      return t("Modo: Mercado", "Mode: Market");
     }
-    return state.voyagerBlocked ? t("Modo: Fallback DOM (auto)", "Mode: DOM fallback (auto)") : t("Modo: Rede (auto)", "Mode: Network (auto)");
+    return state.voyagerBlocked ? t("Modo: leitura da página", "Mode: reading the page") : t("Modo: Rede", "Mode: Network");
   }
 
   function updateScanModeIndicator() {
@@ -1086,6 +1132,7 @@
         stateUpdated = true;
 
         try {
+          await throttleRequest();
           const controller = new AbortController();
           const timeoutId = window.setTimeout(() => controller.abort(), 4500);
           const response = await fetch(url, {
@@ -1426,7 +1473,7 @@
   async function fetchLinkedinNetworking(start = 0, count = 50) {
     const csrfToken = getCsrfToken();
     if (!csrfToken) {
-      throw new Error(t("Token CSRF não encontrado. Confirme se você está logado no LinkedIn.", "CSRF token not found. Confirm you are logged into LinkedIn."));
+      throw new Error(t("Não consegui confirmar seu login no LinkedIn. Recarregue a página, confira se está logado e tente de novo.", "I could not confirm your LinkedIn login. Reload the page, check you are signed in, and try again."));
     }
 
     const headerVariants = [
@@ -1467,6 +1514,7 @@
       const headers = headerVariants[requestItem.headerIndex] || headerVariants[0];
       let response = null;
       try {
+        await throttleRequest();
         response = await fetch(requestItem.url, {
           method: "GET",
           credentials: "include",
@@ -1494,20 +1542,21 @@
       failures.push(`${response.status} @ ${requestItem.url}${detail ? ` -> ${detail}` : ""}`);
 
       if (response.status === 401 || response.status === 403) {
-        throw new Error(t("LinkedIn bloqueou a consulta (401/403). Recarregue a página e confirme login ativo.", "LinkedIn blocked the request (401/403). Reload the page and confirm active login."));
+        throw new Error(t("O LinkedIn recusou a consulta agora. Recarregue a página e tente de novo em alguns minutos.", "LinkedIn refused the request right now. Reload the page and try again in a few minutes."));
       }
       if (response.status === 429) {
-        throw new Error(t("Rate limit do LinkedIn (429). Aguarde alguns minutos e tente novamente.", "LinkedIn rate limit (429). Wait a few minutes and try again."));
+        throw new Error(t("Consultas demais em pouco tempo: o LinkedIn pediu uma pausa. Aguarde alguns minutos e tente de novo.", "Too many requests in a short time: LinkedIn asked for a pause. Wait a few minutes and try again."));
       }
     }
 
     state.connectionStrategyKey = "";
     state.connectionHeaderVariant = 0;
 
-    throw new Error(
-      `${t("Falha ao consultar conexões Voyager", "Failed to query Voyager connections")} (start=${start}, count=${count}). `
-      + `${t("Tentativas", "Attempts")}: ${failures.join(" | ")}`
-    );
+    state.lastError = `network start=${start} count=${count}: ${failures.join(" | ")}`;
+    throw new Error(t(
+      "Não consegui ler suas conexões agora. Recarregue a página do LinkedIn e tente de novo; se continuar, use o botão de diagnóstico nas Ações rápidas.",
+      "I could not read your connections right now. Reload the LinkedIn page and try again; if it keeps happening, use the diagnostics button in Quick actions."
+    ));
   }
 
   async function runNetworkScanner() {
@@ -1520,7 +1569,7 @@
 
     if (state.voyagerBlocked) {
       apiFallbackToDom = true;
-      updateStatus(t("Voyager bloqueado nesta sessão. Executando scanner por DOM...", "Voyager blocked in this session. Running DOM scanner..."));
+      updateStatus(t("A consulta direta não funcionou nesta sessão, então vou ler os perfis visíveis na página.", "The direct lookup did not work in this session, so I will read the profiles visible on the page."));
       updateScanModeIndicator();
     }
 
@@ -1533,7 +1582,7 @@
         if (message.includes("400")) {
           apiFallbackToDom = true;
           state.voyagerBlocked = true;
-          updateStatus(t("Voyager retornou 400. Executando fallback por DOM (abra My Network > Connections para melhores resultados)...", "Voyager returned 400. Running DOM fallback (open My Network > Connections for better results)..."));
+          updateStatus(t("A consulta direta não funcionou, então vou ler os perfis visíveis na página. Para melhores resultados, abra Minha rede > Conexões.", "The direct lookup did not work, so I will read the profiles visible on the page. For better results, open My Network > Connections."));
           updateScanModeIndicator();
           break;
         }
@@ -1551,7 +1600,17 @@
         break;
       }
 
+      if (page === maxPages - 1) {
+        state.truncationNotice = t(
+          `Li as primeiras ${maxPages * pageSize} conexões e parei por segurança. Se sua rede é maior, parte dela ficou de fora desta varredura.`,
+          `I read the first ${maxPages * pageSize} connections and stopped for safety. If your network is larger, part of it was left out of this scan.`
+        );
+        break;
+      }
+
       start += pageSize;
+      // Pausa com variacao entre paginas: sem rajada contra o LinkedIn.
+      await jitterSleep(1200, 1000);
     }
 
     if (apiFallbackToDom) {
@@ -1694,17 +1753,22 @@
     url.searchParams.set("origin", "FACETED_SEARCH");
     url.searchParams.set("network", JSON.stringify(["S", "O"]));
     url.searchParams.set("page", String(page));
-    const normalizedQuery = normalizeText(query);
-    if (normalizedQuery) {
-      url.searchParams.set("keywords", normalizedQuery);
-      // Use title facet to target headline/title matches (2nd/3rd degree search).
-      url.searchParams.set("title", `"${normalizedQuery}"`);
+    // So a parte positiva vai para o LinkedIn; exclusoes (-termo) sao locais.
+    const marketQuery = Shared
+      ? Shared.buildMarketQuery(query)
+      : { keywords: normalizeText(query), title: normalizeText(query) };
+    if (marketQuery.keywords) {
+      url.searchParams.set("keywords", marketQuery.keywords);
+      if (marketQuery.title) {
+        url.searchParams.set("title", `"${marketQuery.title}"`);
+      }
     }
     return url.toString();
   }
 
   async function fetchMarketSearchPage(query, page = 1) {
     const url = buildMarketSearchUrl(query, page);
+    await throttleRequest();
     const response = await fetch(url, {
       method: "GET",
       credentials: "include",
@@ -1714,7 +1778,11 @@
     });
 
     if (!response.ok) {
-      throw new Error(`Busca de mercado falhou (HTTP ${response.status}).`);
+      state.lastError = `market HTTP ${response.status}`;
+      throw new Error(t(
+        "A busca no Mercado não respondeu agora. Aguarde um pouco, recarregue a página e tente de novo.",
+        "The Market search did not answer right now. Wait a bit, reload the page, and try again."
+      ));
     }
 
     const html = await response.text();
@@ -1853,8 +1921,14 @@
         if (rows.length === 0 || noGrowth >= 4) {
           break;
         }
+        if (page === maxPages) {
+          state.truncationNotice = t(
+            `Li ${maxPages} páginas de resultados e parei por segurança. Pode haver mais perfis além daqui; refine o nicho para ver os mais relevantes.`,
+            `I read ${maxPages} pages of results and stopped for safety. There may be more profiles beyond this; narrow the niche to see the most relevant ones.`
+          );
+        }
 
-        await sleep(320 + Math.floor(Math.random() * 260));
+        await jitterSleep(700, 600);
       }
       return;
     }
@@ -1900,8 +1974,14 @@
       if (rows.length === 0 || noGrowth >= 4) {
         break;
       }
+      if (page === maxPages) {
+        state.truncationNotice = t(
+          `Li ${maxPages} páginas de resultados e parei por segurança. Pode haver mais perfis além daqui; refine o nicho para ver os mais relevantes.`,
+          `I read ${maxPages} pages of results and stopped for safety. There may be more profiles beyond this; narrow the niche to see the most relevant ones.`
+        );
+      }
 
-      await sleep(380 + Math.floor(Math.random() * 320));
+      await jitterSleep(700, 600);
     }
   }
 
@@ -1912,7 +1992,7 @@
 
     const pageKind = getCurrentPageKind();
     if (pageKind === "other") {
-      updateStatus(t("Página não suportada para execução. Use Ir para Rede ou Ir para Mercado.", "Unsupported page for execution. Use Go to Network or Go to Market."));
+      updateStatus(t("Nesta página a busca não roda. Use Ir para Rede ou Ir para Mercado aqui em cima.", "The search does not run on this page. Use Go to Network or Go to Market above."));
       syncPageContextUi();
       return;
     }
@@ -1920,7 +2000,7 @@
     updateScanModeIndicator();
 
     if (!state.targetArea) {
-      updateStatus(t("Informe um nicho para iniciar a busca (ex: Recrutador, DevOps, Vendas).", "Provide a niche to start searching (e.g., Recruiter, DevOps, Sales)."));
+      updateStatus(t("Digite um nicho para começar (ex.: devops, sre -junior).", "Type a niche to start (e.g., devops, sre -junior)."));
       return;
     }
 
@@ -1946,6 +2026,9 @@
     refs.highlightButton.disabled = true;
     refs.searchButton.textContent = getUiLabels().searchBusy;
 
+    state.truncationNotice = "";
+    state.lastError = "";
+    updateNotice();
     try {
       const mode = state.sourceMode;
       updateStatus(`${t("Iniciando varredura", "Starting scan")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}) ${t("para", "for")}: ${state.targetArea}`);
@@ -1955,22 +2038,34 @@
         await runMarketScanner();
       }
 
-      const highlighted = 0;
       state.scanEndedAt = Date.now();
+      state.hasScanned = true;
+      if (state.matches.length > 0) {
+        state.completedScans += 1;
+        saveUiPrefs().catch(() => {});
+      }
 
+      const noticeSuffix = state.truncationNotice ? ` ${state.truncationNotice}` : "";
       if (state.matches.length === 0) {
-        updateStatus(`${t("Nenhum match encontrado para", "No matches found for")} "${state.targetArea}".`);
+        updateStatus(
+          `${t("Nenhum match encontrado para", "No matches found for")} "${state.targetArea}". `
+          + t("Tente um termo mais amplo ou tire alguma exclusão (-termo).", "Try a broader term or remove an exclusion (-term).")
+          + noticeSuffix
+        );
       } else {
         updateStatus(
-          `${t("Concluído", "Completed")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}). ${state.matches.length} matches ${t("em", "in")} ${state.scanned} ${t("perfis", "profiles")}. `
-          // + `${highlighted} card(s) destacados no LinkedIn (manual).`
-          //  `Concluído. ${state.matches.length} matches em ${state.scanned} perfis. `
-          // + `${highlighted} card(s) destacados no LinkedIn (manual).`
+          `${t("Concluído", "Completed")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}). ${state.matches.length} matches ${t("em", "in")} ${state.scanned} ${t("perfis", "profiles")}.`
+          + noticeSuffix
         );
       }
+      updateNotice();
+      maybeShowReviewPrompt();
       updateProgress(1, 1, t("Concluído", "Completed"));
     } catch (error) {
-      const message = error instanceof Error ? error.message : t("Erro inesperado ao buscar conexões.", "Unexpected error while searching connections.");
+      const message = error instanceof Error ? error.message : t("Algo deu errado na busca. Recarregue a página e tente de novo.", "Something went wrong with the search. Reload the page and try again.");
+      if (!state.lastError) {
+        state.lastError = message;
+      }
       updateStatus(message);
     } finally {
       state.loading = false;
@@ -2146,6 +2241,36 @@
 
   function sleep(ms) {
     return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+
+  function jitterSleep(baseMs, spreadMs) {
+    const delay = Shared
+      ? Shared.jitterDelay(baseMs, spreadMs, Math.random())
+      : baseMs + Math.floor(Math.random() * spreadMs);
+    return sleep(delay);
+  }
+
+  // Teto de requisicoes por minuto, valendo para todas as consultas
+  // (Rede, Mercado e enriquecimento de nomes) para nao virar rajada.
+  async function throttleRequest() {
+    if (Shared) {
+      const delay = Shared.nextRateLimitDelay(
+        state.requestTimestamps,
+        Date.now(),
+        MAX_REQUESTS_PER_MINUTE,
+        60000
+      );
+      if (delay > 0) {
+        updateStatus(t(
+          "Pausa curta para não sobrecarregar o LinkedIn. Continuando já já...",
+          "Short pause so we do not overload LinkedIn. Continuing in a moment..."
+        ));
+        await sleep(delay);
+      }
+    }
+    const cutoff = Date.now() - 60000;
+    state.requestTimestamps = state.requestTimestamps.filter((value) => value > cutoff);
+    state.requestTimestamps.push(Date.now());
   }
 
   function isLikelyLocationLine(value) {
@@ -2687,7 +2812,7 @@
       state.matches = [...state.matchIndex.values()];
       state.scanned = Math.max(state.scanned, state.matches.length);
       renderResults();
-      updateProgress(i + 1, maxScrollPasses, t("Fallback DOM", "DOM fallback"));
+      updateProgress(i + 1, maxScrollPasses, t("Leitura da página", "Reading the page"));
 
       const domIds = countDomProfileIdentifiers();
       const hasGrowth = state.matches.length > prevMatches || domIds > prevDomIds;
@@ -2696,7 +2821,7 @@
       noGrowth = hasGrowth ? 0 : (noGrowth + 1);
 
       updateStatus(
-        `${t("Fallback DOM", "DOM fallback")}: ${t("passe", "pass")} ${i + 1}/${maxScrollPasses}. `
+        `${t("Leitura da página", "Reading the page")}: ${t("passe", "pass")} ${i + 1}/${maxScrollPasses}. `
         + `${t("Perfis DOM", "DOM profiles")} ${domIds}. Matches ${state.matches.length}.`
       );
 
@@ -2731,7 +2856,7 @@
     }
 
     if (state.matches.length === 0 && totalProfiles > 0) {
-      updateStatus(`${t("Fallback DOM executado", "DOM fallback executed")}. ${totalProfiles} ${t("perfis lidos", "profiles read")}, 0 matches ${t("para", "for")} "${state.targetArea}".`);
+      updateStatus(`${t("Leitura da página concluída", "Page reading finished")}. ${totalProfiles} ${t("perfis lidos", "profiles read")}, 0 matches ${t("para", "for")} "${state.targetArea}".`);
     }
   }
 
@@ -2740,6 +2865,9 @@
     updateSummary();
 
     if (sorted.length === 0) {
+      const emptySubtitle = state.hasScanned
+        ? t("Nada bateu com esse nicho. Tente um termo mais amplo, outra alternativa com vírgula ou tire alguma exclusão.", "Nothing matched this niche. Try a broader term, another comma alternative, or remove an exclusion.")
+        : t("Digite um nicho aqui em cima e clique em Buscar. Ex.: devops, sre -junior", "Type a niche above and click Search. E.g., devops, sre -junior");
       refs.list.innerHTML = `
         <div class="lns-empty" role="status" aria-live="polite">
           <svg class="lns-empty-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -2748,7 +2876,7 @@
             <path d="M8.5 11h5"></path>
           </svg>
           <div class="lns-empty-title">${t("Sem resultados no momento", "No results right now")}</div>
-          <div class="lns-empty-subtitle">${t("Tente outro termo ou ajuste a página de origem.", "Try another term or adjust the source page.")}</div>
+          <div class="lns-empty-subtitle">${emptySubtitle}</div>
         </div>
       `;
       return;
@@ -2799,6 +2927,112 @@
     enrichVisibleNamesIfNeeded(sorted).catch(() => {});
   }
 
+  function updateNotice() {
+    if (!refs.noticeBanner) {
+      return;
+    }
+    const text = normalizeText(state.truncationNotice || "");
+    refs.noticeBanner.hidden = !text;
+    if (refs.noticeText) {
+      refs.noticeText.textContent = text;
+    }
+  }
+
+  function updateOnboarding() {
+    if (refs.onboardingBanner) {
+      refs.onboardingBanner.hidden = state.onboardingDismissed;
+    }
+  }
+
+  // Pedido de avaliacao: uma unica vez, apos a primeira varredura
+  // concluida com resultado. Mostrou, nao mostra de novo.
+  function maybeShowReviewPrompt() {
+    if (!refs.reviewBanner || state.reviewDismissed || state.matches.length === 0) {
+      return;
+    }
+    refs.reviewBanner.hidden = false;
+    state.reviewDismissed = true;
+    saveUiPrefs().catch(() => {});
+  }
+
+  function exportContactBackup() {
+    const backup = Shared
+      ? Shared.buildContactBackup(state.contactMeta)
+      : { type: "lns-contact-backup", version: 1, exportedAt: new Date().toISOString(), contactMeta: state.contactMeta };
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadTextFile(
+      `linkedin-networking-backup-${stamp}.json`,
+      JSON.stringify(backup, null, 2),
+      "application/json;charset=utf-8"
+    );
+    updateStatus(t(
+      "Backup de status e notas exportado. Guarde o arquivo: é ele que restaura seu mini-CRM.",
+      "Status and notes backup exported. Keep the file: it is what restores your mini-CRM."
+    ));
+  }
+
+  async function importContactBackupFile(file) {
+    if (!file) {
+      return;
+    }
+    let parsed = null;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch (_) {
+      updateStatus(t(
+        "Esse arquivo não é um backup válido. Escolha o JSON exportado por esta extensão.",
+        "That file is not a valid backup. Choose the JSON exported by this extension."
+      ));
+      return;
+    }
+    const result = Shared
+      ? Shared.validateContactBackup(parsed)
+      : { ok: false, count: 0, contactMeta: {} };
+    if (!result.ok) {
+      updateStatus(t(
+        "Não achei status nem notas nesse arquivo. Confira se é o backup certo e tente de novo.",
+        "I found no statuses or notes in that file. Check it is the right backup and try again."
+      ));
+      return;
+    }
+    state.contactMeta = { ...state.contactMeta, ...result.contactMeta };
+    await saveContactMeta();
+    renderResults();
+    updateStatus(
+      `${result.count} ${t("contato(s) restaurados do backup.", "contact(s) restored from the backup.")}`
+    );
+  }
+
+  async function copyDiagnosticReport() {
+    const lines = [
+      "LinkedIn Networking Search - diagnostico",
+      `versao: ${APP_VERSION || "?"}`,
+      `modo: ${state.sourceMode}`,
+      `pagina: ${getCurrentPageKind()}`,
+      `idioma: ${isEnglishUi() ? "en" : "pt"}`,
+      `escaneados: ${state.scanned}`,
+      `matches: ${state.matches.length}`,
+      `visiveis: ${getVisibleRows().length}`,
+      `contatos com status/nota: ${Object.keys(state.contactMeta || {}).length}`,
+      `ultimo erro: ${state.lastError || "(nenhum)"}`,
+      `aviso: ${state.truncationNotice || "(nenhum)"}`,
+      `navegador: ${navigator.userAgent}`,
+      `quando: ${new Date().toISOString()}`,
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      updateStatus(t(
+        "Diagnóstico copiado, sem nenhum dado de contato. Cole onde for pedir ajuda.",
+        "Diagnostics copied, with no contact data. Paste it wherever you ask for help."
+      ));
+    } catch (_) {
+      updateStatus(t(
+        "Não consegui copiar o diagnóstico. Tente de novo.",
+        "I could not copy the diagnostics. Try again."
+      ));
+    }
+  }
+
   function createOverlay() {
     const overlayLangAtCreate = isEnglishUi() ? "en" : "pt";
     const overlay = document.createElement("div");
@@ -2808,7 +3042,7 @@
         <header class="lns-header">
           <div>
             <h1 class="lns-title">${t("LinkedIn Networking Search", "LinkedIn Networking Search")}</h1>
-            <p class="lns-subtitle">${t("Scanner de conexões por palavra-chave na headline.", "Keyword headline networking scanner.")} <span class="lns-version-badge">Versão ${APP_VERSION}</span></p>
+            <p class="lns-subtitle">${t("Scanner de conexões por palavra-chave na headline.", "Keyword headline networking scanner.")} <span class="lns-version-badge">${t("Versão", "Version")} ${APP_VERSION}</span></p>
             <p class="lns-dev-credit">${t("Desenvolvido por perciocastelo", "Developed by perciocastelo")}</p>
             <div class="lns-dev-links">
               <a class="lns-dev-link" href="${PROJECT_LINKS.site}" target="_blank" rel="noopener noreferrer"><svg class="lns-link-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a15 15 0 0 1 0 18"/><path d="M12 3a15 15 0 0 0 0 18"/></svg><span>${t("Site", "Website")}</span></a>
@@ -2836,7 +3070,7 @@
             </label>
           </div>
           <div class="lns-search-container">
-            <input type="text" id="lns-area-input" placeholder="${t("Ex: Recrutador, TI, Vendas...", "Ex: Recruiter, IT, Sales...")}" />
+            <input type="text" id="lns-area-input" placeholder="${t("Ex.: devops, sre -junior", "E.g., devops, sre -junior")}" />
             <button id="lns-search-btn" class="lns-btn lns-btn-primary" type="button">${t("Buscar Network", "Search Network")}</button>
             <details class="lns-quick-actions">
               <summary class="lns-btn">${t("Ações rápidas", "Quick actions")}</summary>
@@ -2846,13 +3080,39 @@
                 <button id="lns-copy-visible" class="lns-btn" type="button">${t("Copiar links visíveis", "Copy visible links")}</button>
                 <button id="lns-clear-notes-visible" class="lns-btn" type="button">${t("Limpar notas visíveis", "Clear visible notes")}</button>
                 <button id="lns-reset-status-visible" class="lns-btn" type="button">${t("Resetar status visíveis", "Reset visible statuses")}</button>
+                <button id="lns-backup-export" class="lns-btn" type="button">${t("Exportar backup (status/notas)", "Export backup (status/notes)")}</button>
+                <button id="lns-backup-import" class="lns-btn" type="button">${t("Importar backup", "Import backup")}</button>
+                <input id="lns-backup-file" type="file" accept="application/json,.json" hidden />
+                <button id="lns-diagnostic" class="lns-btn" type="button">${t("Copiar diagnóstico", "Copy diagnostics")}</button>
               </div>
             </details>
             <button id="lns-highlight-btn" class="lns-btn" type="button" disabled>${t("Destaque off", "Highlight off")}</button>
           </div>
+          <p class="lns-query-hint">${t("Vírgula separa alternativas (OU). Use -termo para excluir. Ex.: devops, sre -junior", "Comma separates alternatives (OR). Use -term to exclude. E.g., devops, sre -junior")}</p>
         </section>
 
         <section class="lns-summary">
+          <div id="lns-onboarding" class="lns-banner" hidden>
+            <div class="lns-banner-text">
+              <strong>${t("Como usar", "How to use")}</strong>
+              <span>${t("1) Escolha Rede (suas conexões) ou Mercado (busca de pessoas). 2) Digite o nicho, ex.: devops, sre -junior. 3) Clique em Buscar e organize com status, nota e exportação. Tudo fica só no seu navegador.", "1) Pick Network (your connections) or Market (people search). 2) Type the niche, e.g., devops, sre -junior. 3) Click Search and organize with status, notes, and export. Everything stays in your browser.")}</span>
+            </div>
+            <button id="lns-onboarding-dismiss" class="lns-btn" type="button">${t("Entendi", "Got it")}</button>
+          </div>
+          <div id="lns-notice" class="lns-banner lns-banner-warn" role="status" hidden>
+            <div class="lns-banner-text"><span id="lns-notice-text"></span></div>
+            <button id="lns-notice-dismiss" class="lns-btn" type="button">${t("Fechar aviso", "Dismiss")}</button>
+          </div>
+          <div id="lns-review" class="lns-banner lns-banner-review" hidden>
+            <div class="lns-banner-text">
+              <strong>${t("Ajudou a achar gente boa?", "Did it help you find good people?")}</strong>
+              <span>${t("Uma avaliação rápida na loja ajuda outras pessoas a encontrarem a extensão. Só peço desta vez.", "A quick store review helps other people find the extension. I will only ask this once.")}</span>
+            </div>
+            <div class="lns-banner-actions">
+              <a class="lns-btn lns-btn-primary" href="${STORE_URL}" target="_blank" rel="noopener noreferrer">${t("Avaliar", "Review")}</a>
+              <button id="lns-review-dismiss" class="lns-btn" type="button">${t("Agora não", "Not now")}</button>
+            </div>
+          </div>
           <div class="lns-summary-grid">
             <div class="lns-kpi"><span>${t("Matches", "Matches")}</span><strong id="lns-kpi-matches">0</strong></div>
             <div class="lns-kpi"><span>${t("Escaneados", "Scanned")}</span><strong id="lns-kpi-scanned">0</strong></div>
@@ -2928,6 +3188,17 @@
     refs.copyVisibleButton = overlay.querySelector("#lns-copy-visible");
     refs.clearVisibleNotesButton = overlay.querySelector("#lns-clear-notes-visible");
     refs.resetVisibleStatusButton = overlay.querySelector("#lns-reset-status-visible");
+    refs.backupExportButton = overlay.querySelector("#lns-backup-export");
+    refs.backupImportButton = overlay.querySelector("#lns-backup-import");
+    refs.backupFileInput = overlay.querySelector("#lns-backup-file");
+    refs.diagnosticButton = overlay.querySelector("#lns-diagnostic");
+    refs.onboardingBanner = overlay.querySelector("#lns-onboarding");
+    refs.onboardingDismiss = overlay.querySelector("#lns-onboarding-dismiss");
+    refs.noticeBanner = overlay.querySelector("#lns-notice");
+    refs.noticeText = overlay.querySelector("#lns-notice-text");
+    refs.noticeDismiss = overlay.querySelector("#lns-notice-dismiss");
+    refs.reviewBanner = overlay.querySelector("#lns-review");
+    refs.reviewDismiss = overlay.querySelector("#lns-review-dismiss");
 
     refs.closeButton.addEventListener("click", closeOverlay);
     overlay.addEventListener("click", (event) => {
@@ -2938,7 +3209,7 @@
 
     refs.searchButton.addEventListener("click", runScanner);
     refs.highlightButton.addEventListener("click", () => {
-      updateStatus(t("Destaque no LinkedIn desativado em modo scanner-only para preservar estabilidade.", "LinkedIn highlight disabled in scanner-only mode to preserve stability."));
+      updateStatus(t("O destaque direto nos cards está desligado para não quebrar a página do LinkedIn. Use a lista aqui do painel.", "Highlighting cards directly is off so the LinkedIn page does not break. Use the list in this panel."));
     });
     refs.areaInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
@@ -2948,6 +3219,7 @@
     if (refs.goNetworkButton) {
       refs.goNetworkButton.addEventListener("click", () => {
         state.sourceMode = "network";
+        saveUiPrefs().catch(() => {});
         updateScanModeIndicator();
         if (window.location.href !== TARGET_NETWORK_URL) {
           window.location.href = TARGET_NETWORK_URL;
@@ -2957,6 +3229,7 @@
     if (refs.goMarketButton) {
       refs.goMarketButton.addEventListener("click", () => {
         state.sourceMode = "market";
+        saveUiPrefs().catch(() => {});
         updateScanModeIndicator();
         if (window.location.href !== TARGET_MARKET_URL) {
           window.location.href = TARGET_MARKET_URL;
@@ -3067,6 +3340,28 @@
       await saveContactMeta();
       renderResults();
       updateStatus(`${t("Status resetados", "Statuses reset")}: ${changed}.`);
+    });
+    refs.backupExportButton?.addEventListener("click", exportContactBackup);
+    refs.backupImportButton?.addEventListener("click", () => refs.backupFileInput?.click());
+    refs.backupFileInput?.addEventListener("change", async () => {
+      const file = refs.backupFileInput.files?.[0];
+      refs.backupFileInput.value = "";
+      await importContactBackupFile(file);
+    });
+    refs.diagnosticButton?.addEventListener("click", copyDiagnosticReport);
+    refs.onboardingDismiss?.addEventListener("click", () => {
+      state.onboardingDismissed = true;
+      updateOnboarding();
+      saveUiPrefs().catch(() => {});
+    });
+    refs.noticeDismiss?.addEventListener("click", () => {
+      state.truncationNotice = "";
+      updateNotice();
+    });
+    refs.reviewDismiss?.addEventListener("click", () => {
+      if (refs.reviewBanner) {
+        refs.reviewBanner.hidden = true;
+      }
     });
     refs.list.addEventListener("click", async (event) => {
       const target = event.target;
@@ -3195,9 +3490,36 @@
         }
         syncPageContextUi();
         updateSummary();
+        updateOnboarding();
+        updateNotice();
         renderResults();
         refs.areaInput.focus();
       });
+  }
+
+  globalThis.__lnsToggleHandler = () => {
+    if (document.getElementById("lns-overlay")) {
+      closeOverlay();
+      return false;
+    }
+    createOverlay();
+    return true;
+  };
+  if (
+    !globalThis.__lnsToggleListenerInstalled
+    && typeof chrome !== "undefined"
+    && chrome.runtime?.onMessage
+  ) {
+    globalThis.__lnsToggleListenerInstalled = true;
+    chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message?.type !== "lns-toggle") {
+        return;
+      }
+      const open = globalThis.__lnsToggleHandler
+        ? globalThis.__lnsToggleHandler()
+        : false;
+      sendResponse({ ok: true, open });
+    });
   }
 
   createOverlay();

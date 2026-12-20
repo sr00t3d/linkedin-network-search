@@ -3,35 +3,65 @@ const TARGET_MARKET_URL = "https://www.linkedin.com/search/results/people/?origi
 const TARGET_PATH = "/mynetwork/network-manager/people-follow/followers";
 const SEARCH_PEOPLE_PATH = "/search/results/people";
 const SOURCE_MODE_STORAGE_KEY = "lns_ui_prefs_v1";
+const DEFAULT_TITLE = "LinkedIn Networking Search";
+const ERROR_TITLE = "LinkedIn Networking Search: não consegui abrir aqui. Recarregue a página do LinkedIn e clique de novo.";
 
-function injectIntoTab(tabId) {
-  chrome.scripting.insertCSS({
+async function setActionFeedback(tabId, failed) {
+  if (typeof tabId !== "number" || !chrome.action) {
+    return;
+  }
+  try {
+    await chrome.action.setBadgeText({ tabId, text: failed ? "!" : "" });
+    if (failed && chrome.action.setBadgeBackgroundColor) {
+      await chrome.action.setBadgeBackgroundColor({ tabId, color: "#b42318" });
+    }
+    await chrome.action.setTitle({ tabId, title: failed ? ERROR_TITLE : DEFAULT_TITLE });
+  } catch (_) {
+    // Feedback visual é opcional; nunca quebra o fluxo principal.
+  }
+}
+
+async function injectIntoTab(tabId) {
+  await chrome.scripting.insertCSS({
     files: ["contentScript.css"],
     target: { tabId },
   });
-
-  chrome.scripting.executeScript({
-    files: ["contentScript.js"],
+  await chrome.scripting.executeScript({
+    files: ["shared.js", "contentScript.js"],
     target: { tabId },
   });
 }
 
-function safeInjectIntoTab(tabId) {
-  if (typeof tabId !== "number") {
-    return;
+/**
+ * Se o content script já está na aba, o clique alterna o painel
+ * (abre/fecha) em vez de injetar de novo.
+ * Retorna true quando o toggle respondeu.
+ */
+async function tryToggleInTab(tabId) {
+  if (!chrome.tabs?.sendMessage) {
+    return false;
   }
   try {
-    injectIntoTab(tabId);
+    const response = await chrome.tabs.sendMessage(tabId, { type: "lns-toggle" });
+    return Boolean(response && response.ok);
   } catch (_) {
-    // Ignore transient injection failures (navigation/race).
+    return false;
   }
+}
+
+async function openInTab(tabId) {
+  if (await tryToggleInTab(tabId)) {
+    await setActionFeedback(tabId, false);
+    return;
+  }
+  await injectIntoTab(tabId);
+  await setActionFeedback(tabId, false);
 }
 
 function isLinkedInUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") {
     return false;
   }
-
   try {
     const parsed = new URL(rawUrl);
     return parsed.protocol === "https:" && (
@@ -55,32 +85,6 @@ function isTargetLinkedInPage(rawUrl) {
   }
 }
 
-function isFollowersPage(rawUrl) {
-  if (!isLinkedInUrl(rawUrl)) {
-    return false;
-  }
-  try {
-    const parsed = new URL(rawUrl);
-    const path = parsed.pathname.replace(/\/+$/, "");
-    return path === TARGET_PATH;
-  } catch (_) {
-    return false;
-  }
-}
-
-function isMarketPage(rawUrl) {
-  if (!isLinkedInUrl(rawUrl)) {
-    return false;
-  }
-  try {
-    const parsed = new URL(rawUrl);
-    const path = parsed.pathname.replace(/\/+$/, "");
-    return path === SEARCH_PEOPLE_PATH;
-  } catch (_) {
-    return false;
-  }
-}
-
 function getPreferredModeFromStorage() {
   return new Promise((resolve) => {
     if (!chrome.storage?.local) {
@@ -99,14 +103,18 @@ function getTargetUrlForMode(mode) {
   return mode === "market" ? TARGET_MARKET_URL : TARGET_NETWORK_URL;
 }
 
-function isPageMatchingMode(url, mode) {
-  return mode === "market" ? isMarketPage(url) : isFollowersPage(url);
-}
-
 function waitForTargetPageLoad(tabId, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
     let timeoutId = null;
     let settled = false;
+
+    const cleanup = () => {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+    };
 
     const finishResolve = () => {
       if (settled) {
@@ -124,14 +132,6 @@ function waitForTargetPageLoad(tabId, timeoutMs = 20000) {
       settled = true;
       cleanup();
       reject(error);
-    };
-
-    const cleanup = () => {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-      chrome.tabs.onRemoved.removeListener(onRemoved);
     };
 
     const onRemoved = (removedTabId) => {
@@ -175,29 +175,29 @@ function waitForTargetPageLoad(tabId, timeoutMs = 20000) {
 chrome.action.onClicked.addListener(async (tab) => {
   const tabId = tab?.id;
   const tabUrl = tab?.url;
-  const preferredMode = await getPreferredModeFromStorage();
-  const preferredTargetUrl = getTargetUrlForMode(preferredMode);
 
   try {
-    if (tabId && isTargetLinkedInPage(tabUrl)) {
-      safeInjectIntoTab(tabId);
+    // Já está numa página suportada: abre/alterna o painel aqui mesmo.
+    if (typeof tabId === "number" && isTargetLinkedInPage(tabUrl)) {
+      await openInTab(tabId);
       return;
     }
 
-    if (tabId && isLinkedInUrl(tabUrl)) {
-      await chrome.tabs.update(tabId, { url: preferredTargetUrl });
-      await waitForTargetPageLoad(tabId);
-      safeInjectIntoTab(tabId);
-      return;
-    }
-
-    const created = await chrome.tabs.create({ url: preferredTargetUrl });
+    // Qualquer outro lugar (inclusive outra página do LinkedIn):
+    // abre uma aba nova, sem tirar a pessoa de onde ela estava.
+    const preferredMode = await getPreferredModeFromStorage();
+    const created = await chrome.tabs.create({ url: getTargetUrlForMode(preferredMode) });
     if (!created?.id) {
+      if (typeof tabId === "number") {
+        await setActionFeedback(tabId, true);
+      }
       return;
     }
     await waitForTargetPageLoad(created.id);
-    safeInjectIntoTab(created.id);
+    await openInTab(created.id);
   } catch (_) {
-    // Keep silent for user; retry by clicking extension again.
+    if (typeof tabId === "number") {
+      await setActionFeedback(tabId, true);
+    }
   }
 });
