@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "LinkedIn Networking Search",
+  "version": "0.1.1",
+  "description": "Busca conexoes no LinkedIn e destaca contatos por nicho/headline.",
+  "action": {
+    "default_title": "LinkedIn Networking Search"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.linkedin.com/*"
+  ],
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "update_url": "https://clients2.google.com/service/update2/crx"
+}

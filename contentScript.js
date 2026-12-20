@@ -1,0 +1,3204 @@
+(function initLinkedInNetworkingSearch() {
+  if (document.getElementById("lns-overlay")) {
+    return;
+  }
+
+  const state = {
+    lang: "auto",
+    targetArea: "",
+    matches: [],
+    matchIndex: new Map(),
+    loading: false,
+    scanned: 0,
+    highlightedCount: 0,
+    hunterObserver: null,
+    connectionStrategyKey: "",
+    connectionHeaderVariant: 0,
+    memberIdentity: "",
+    voyagerBlocked: false,
+    viewFilter: "all",
+    sortBy: "affinity",
+    sortDir: "desc",
+    scannerOnlyMode: true,
+    contactMeta: {},
+    scanStartedAt: 0,
+    scanEndedAt: 0,
+    highlightLayer: null,
+    hunterScrollHandler: null,
+    lastStatus: "",
+    sourceMode: "network",
+    runStats: {
+      newLeads: 0,
+      repeatedLeads: 0,
+      avgMs: 0,
+      rate: 0,
+    },
+    sessionStats: {
+      runs: 0,
+      totalMs: 0,
+      totalScanned: 0,
+      totalMatches: 0,
+      newLeads: 0,
+      repeatedLeads: 0,
+      seenKeys: new Set(),
+    },
+    actionQueue: [],
+    queueNameCache: {},
+    queueNameEnriching: false,
+    queueNamePending: {},
+    queueNamePendingSince: {},
+    queueNameRetryAt: {},
+    progress: {
+      pagesRead: 0,
+      totalPages: 0,
+      percent: 0,
+      label: "",
+    },
+  };
+  const scrollLockState = {
+    locked: false,
+    htmlOverflow: "",
+    bodyOverflow: "",
+    htmlPaddingRight: "",
+    bodyPaddingRight: "",
+  };
+
+  const refs = {};
+  const CONTACT_META_STORAGE_KEY = "lns_contact_meta_v1";
+  const UI_PREFS_STORAGE_KEY = "lns_ui_prefs_v1";
+  const CONTACT_STATUS_ORDER = ["novo", "contatado", "followup", "qualificado"];
+  const PROJECT_LINKS = {
+    site: "https://perciocastelo.com.br/",
+    github: "https://github.com/sr00t3d/linkedin-network-search",
+    support: "https://perciocastelo.com.br/doar.html",
+  };
+  const TARGET_NETWORK_URL = "https://www.linkedin.com/mynetwork/network-manager/people-follow/followers/";
+  const TARGET_MARKET_URL = "https://www.linkedin.com/search/results/people/?origin=FACETED_SEARCH&network=%5B%22S%22%2C%22O%22%5D";
+  const APP_VERSION = "0.1.1";
+  const BROWSER_LOCALE = String((navigator.language || "pt-BR")).toLowerCase();
+  function isEnglishUi() {
+    if (state.lang === "en") {
+      return true;
+    }
+    if (state.lang === "pt") {
+      return false;
+    }
+    return BROWSER_LOCALE.startsWith("en");
+  }
+  const t = (pt, en) => (isEnglishUi() ? en : pt);
+  function getUiLabels() {
+    return {
+      searchIdle: t("Buscar Network", "Search Network"),
+      searchBusy: t("Buscando...", "Searching..."),
+    };
+  }
+  state.lastStatus = t("Defina um nicho e clique em Buscar Network.", "Define your niche and click Search Network.");
+  state.progress.label = t("Aguardando execução...", "Waiting to run...");
+
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  function normalizeText(value) {
+    return String(value ?? "").trim();
+  }
+
+  function normalizeForMatch(value) {
+    return normalizeText(value)
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "");
+  }
+
+  function tokenizeWords(value) {
+    return normalizeForMatch(value)
+      .split(/[^a-z0-9]+/g)
+      .map((part) => part.trim())
+      .filter((part) => part.length >= 3);
+  }
+
+  function normalizeIdentifier(value) {
+    return normalizeText(value).replace(/^\/+|\/+$/g, "").toLowerCase();
+  }
+
+  function buildProfileKey(row) {
+    return normalizeIdentifier(
+      row?.publicIdentifier
+      || row?.sourceIdentifier
+      || row?.profileUrl
+      || row?.name
+      || ""
+    );
+  }
+
+  function getStorageApi() {
+    if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
+      return null;
+    }
+    return chrome.storage.local;
+  }
+
+  function getVisibleRows() {
+    return getSortedMatches(getFilteredMatches());
+  }
+
+  async function loadContactMeta() {
+    const storage = getStorageApi();
+    if (!storage) {
+      state.contactMeta = {};
+      return;
+    }
+
+    const payload = await new Promise((resolve) => {
+      storage.get([CONTACT_META_STORAGE_KEY], (result) => resolve(result || {}));
+    });
+
+    const loaded = payload?.[CONTACT_META_STORAGE_KEY];
+    state.contactMeta = loaded && typeof loaded === "object" ? loaded : {};
+  }
+
+  async function loadUiPrefs() {
+    const storage = getStorageApi();
+    if (!storage) {
+      return;
+    }
+    const payload = await new Promise((resolve) => {
+      storage.get([UI_PREFS_STORAGE_KEY], (result) => resolve(result || {}));
+    });
+    const prefs = payload?.[UI_PREFS_STORAGE_KEY];
+    if (!prefs || typeof prefs !== "object") {
+      return;
+    }
+    const savedTarget = normalizeText(prefs.targetArea);
+    if (savedTarget) {
+      state.targetArea = savedTarget;
+    }
+    const savedLang = normalizeText(prefs.lang).toLowerCase();
+    if (savedLang === "pt" || savedLang === "en" || savedLang === "auto") {
+      state.lang = savedLang;
+    }
+  }
+
+  async function saveUiPrefs() {
+    const storage = getStorageApi();
+    if (!storage) {
+      return;
+    }
+    const payload = {
+      targetArea: state.targetArea,
+      lang: state.lang,
+    };
+    await new Promise((resolve) => {
+      storage.set({ [UI_PREFS_STORAGE_KEY]: payload }, () => resolve());
+    });
+  }
+
+  async function saveContactMeta() {
+    const storage = getStorageApi();
+    if (!storage) {
+      return;
+    }
+
+    await new Promise((resolve) => {
+      storage.set({ [CONTACT_META_STORAGE_KEY]: state.contactMeta }, () => resolve());
+    });
+  }
+
+  function getMetaForRow(row) {
+    const key = buildProfileKey(row);
+    if (!key) {
+      return { key: "", status: "novo", note: "" };
+    }
+    const meta = state.contactMeta[key] || {};
+    const status = CONTACT_STATUS_ORDER.includes(meta.status) ? meta.status : "novo";
+    const note = normalizeText(meta.note || "");
+    return { key, status, note };
+  }
+
+  function getNextStatus(currentStatus) {
+    const currentIndex = CONTACT_STATUS_ORDER.indexOf(currentStatus);
+    const nextIndex = currentIndex >= 0 ? (currentIndex + 1) % CONTACT_STATUS_ORDER.length : 0;
+    return CONTACT_STATUS_ORDER[nextIndex];
+  }
+
+  function getStatusLabel(statusKey) {
+    const key = normalizeText(statusKey || "").toLowerCase();
+    if (key === "contatado") {
+      return t("Contatado", "Contacted");
+    }
+    if (key === "followup") {
+      return t("Follow-up", "Follow-up");
+    }
+    if (key === "qualificado") {
+      return t("Qualificado", "Qualified");
+    }
+    return t("Novo", "New");
+  }
+
+  function extractPublicIdentifierFromUrl(rawHref) {
+    if (!rawHref) {
+      return "";
+    }
+    try {
+      const parsed = new URL(rawHref, window.location.origin);
+      const match = parsed.pathname.match(/^\/in\/([^/]+)/i);
+      return normalizePublicIdentifier(match ? match[1] : "");
+    } catch (_) {
+      const fallback = String(rawHref).match(/\/in\/([^/?#]+)/i);
+      return normalizePublicIdentifier(fallback ? fallback[1] : "");
+    }
+  }
+
+  function decodeUriComponentSafe(value) {
+    const input = String(value ?? "");
+    try {
+      return decodeURIComponent(input);
+    } catch (_) {
+      return input;
+    }
+  }
+
+  function normalizePublicIdentifier(value) {
+    const decoded = decodeUriComponentSafe(value);
+    const normalized = normalizeIdentifier(decoded)
+      .replace(/[%]/g, "")
+      .replace(/[^a-z0-9._-]+/gi, "-")
+      .replace(/-{2,}/g, "-")
+      .replace(/^[-._]+|[-._]+$/g, "");
+    return normalized;
+  }
+
+  function normalizeSearchKeywords(value) {
+    return normalizeText(value)
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^\w\s.-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function getDirectLinkedinProfileUrl(rawHref) {
+    if (!rawHref) {
+      return "";
+    }
+    try {
+      const parsed = new URL(rawHref, window.location.origin);
+      const host = normalizeText(parsed.hostname || "").toLowerCase();
+      if (host !== "www.linkedin.com" && host !== "linkedin.com") {
+        return "";
+      }
+      if (!/^\/in\/[^/]+/i.test(parsed.pathname || "")) {
+        return "";
+      }
+      return parsed.toString();
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function getSafeProfilePath(row) {
+    const directUrl = getDirectLinkedinProfileUrl(row?.profileUrl || "");
+    if (directUrl) {
+      return directUrl;
+    }
+
+    const explicitUrl = normalizeProfileUrl(row?.profileUrl || "");
+    if (explicitUrl) {
+      return explicitUrl;
+    }
+
+    const validPublicId = normalizePublicIdentifier(row?.publicIdentifier || "");
+    if (isLikelyPublicIdentifier(validPublicId)) {
+      return `https://www.linkedin.com/in/${encodeURIComponent(validPublicId)}/`;
+    }
+
+    const fallbackKeyword = normalizeSearchKeywords(
+      row?.name
+      || row?.sourceIdentifier
+      || row?.publicIdentifier
+      || "LinkedIn"
+    );
+    return `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(fallbackKeyword)}`;
+  }
+
+  function normalizeProfileUrl(rawHref) {
+    if (!rawHref) {
+      return "";
+    }
+    try {
+      const parsed = new URL(rawHref, window.location.origin);
+      const match = parsed.pathname.match(/^\/in\/([^/]+)/i);
+      const normalizedId = normalizePublicIdentifier(match ? match[1] : "");
+      if (!normalizedId || !isLikelyPublicIdentifier(normalizedId)) {
+        return "";
+      }
+      return `https://www.linkedin.com/in/${encodeURIComponent(normalizedId)}/`;
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function isOpaquePublicIdentifier(identifier) {
+    const value = normalizePublicIdentifier(identifier);
+    if (!value) {
+      return false;
+    }
+    return /^acoa[a-z0-9_-]{8,}$/i.test(value);
+  }
+
+  function isLikelyPublicIdentifier(identifier) {
+    const value = normalizePublicIdentifier(identifier);
+    if (!value || value.length < 3 || value.length > 64) {
+      return false;
+    }
+    // LinkedIn internal opaque identifiers (not public profile slugs).
+    if (isOpaquePublicIdentifier(value)) {
+      return false;
+    }
+    if (/%/.test(value)) {
+      return false;
+    }
+    const digits = (value.match(/\d/g) || []).length;
+    const letters = (value.match(/[a-z]/gi) || []).length;
+    if (letters < 3) {
+      return false;
+    }
+    if (digits > 8) {
+      return false;
+    }
+    return true;
+  }
+
+  function getCsrfToken() {
+    const match = document.cookie.match(/JSESSIONID="([^"]+)"/);
+    return match ? match[1] : "";
+  }
+
+  function isSafeLinkedInNavigableUrl(rawUrl) {
+    if (!rawUrl) {
+      return false;
+    }
+    try {
+      const parsed = new URL(rawUrl, window.location.origin);
+      const host = normalizeText(parsed.hostname || "").toLowerCase();
+      if (parsed.protocol !== "https:") {
+        return false;
+      }
+      if (host !== "www.linkedin.com" && host !== "linkedin.com") {
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function getMemberIdentity() {
+    if (state.memberIdentity) {
+      return state.memberIdentity;
+    }
+
+    const html = document.documentElement?.innerHTML || "";
+    const patterns = [
+      /"memberIdentity":"([^"]+)"/,
+      /\\"memberIdentity\\":\\"([^\\]+)\\"/,
+    ];
+
+    for (const pattern of patterns) {
+      const match = html.match(pattern);
+      if (match && match[1]) {
+        state.memberIdentity = String(match[1]).trim();
+        return state.memberIdentity;
+      }
+    }
+
+    return "";
+  }
+
+  function readText(value) {
+    if (typeof value === "string") {
+      return value;
+    }
+    if (value && typeof value.text === "string") {
+      return value.text;
+    }
+    return "";
+  }
+
+  function calculateScore(headline, targetArea) {
+    const headlineText = normalizeForMatch(headline);
+    const targetText = normalizeForMatch(targetArea);
+
+    if (!headlineText || !targetText) {
+      return 0;
+    }
+
+    if (headlineText === targetText) {
+      return 100;
+    }
+
+    const tokens = targetText.split(/[,;/|]/g).map((token) => token.trim()).filter(Boolean);
+    if (tokens.length === 0) {
+      return headlineText.includes(targetText) ? 100 : 0;
+    }
+
+    let maxScore = 0;
+    for (const token of tokens) {
+      if (headlineText.includes(token)) {
+        maxScore = Math.max(maxScore, 100);
+        continue;
+      }
+
+      const headlineWords = tokenizeWords(headlineText);
+      const tokenWords = tokenizeWords(token);
+      if (tokenWords.length === 0) {
+        continue;
+      }
+
+      const overlap = tokenWords.filter((word) => headlineWords.includes(word)).length;
+      if (overlap > 0) {
+        const partial = Math.min(75, Math.round((overlap / tokenWords.length) * 75));
+        maxScore = Math.max(maxScore, partial);
+      }
+    }
+
+    return maxScore;
+  }
+
+  function scoreClass(score) {
+    if (score >= 90) {
+      return "lns-score-high";
+    }
+    if (score >= 60) {
+      return "lns-score-medium";
+    }
+    return "lns-score-low";
+  }
+
+  function updateStatus(message) {
+    state.lastStatus = message;
+    if (refs.status) {
+      refs.status.textContent = message;
+    }
+  }
+
+  function updateProgress(pagesRead, totalPages, label = "") {
+    const safePagesRead = Math.max(0, Number(pagesRead) || 0);
+    const safeTotalPages = Math.max(0, Number(totalPages) || 0);
+    const percent = safeTotalPages > 0
+      ? Math.max(0, Math.min(100, Math.round((safePagesRead / safeTotalPages) * 100)))
+      : 0;
+
+    state.progress.pagesRead = safePagesRead;
+    state.progress.totalPages = safeTotalPages;
+    state.progress.percent = percent;
+    state.progress.label = normalizeText(label || state.progress.label || "");
+
+    if (refs.progressFill) {
+      refs.progressFill.style.width = `${percent}%`;
+    }
+    if (refs.progressText) {
+      const pagesText = safeTotalPages > 0
+        ? `${t("Páginas lidas", "Pages read")}: ${safePagesRead}/${safeTotalPages}`
+        : `${t("Páginas lidas", "Pages read")}: ${safePagesRead}`;
+      const profilesText = `${t("Perfis processados", "Profiles processed")}: ${state.scanned}`;
+      const labelText = state.progress.label ? ` | ${state.progress.label}` : "";
+      refs.progressText.textContent = `${pagesText} | ${profilesText}${labelText}`;
+    }
+  }
+
+  function getScanModeLabel() {
+    if (state.sourceMode === "market") {
+      return t("Modo: Mercado (auto)", "Mode: Market (auto)");
+    }
+    return state.voyagerBlocked ? t("Modo: Fallback DOM (auto)", "Mode: DOM fallback (auto)") : t("Modo: Rede (auto)", "Mode: Network (auto)");
+  }
+
+  function updateScanModeIndicator() {
+    if (!refs.mode) {
+      return;
+    }
+    refs.mode.textContent = getScanModeLabel();
+    refs.mode.classList.toggle("is-dom", state.voyagerBlocked);
+    refs.mode.classList.toggle("is-voyager", !state.voyagerBlocked);
+  }
+
+  function getCurrentPageKind() {
+    const path = String(window.location.pathname || "").replace(/\/+$/, "");
+    if (path === "/mynetwork/network-manager/people-follow/followers") {
+      return "network";
+    }
+    if (path === "/search/results/people") {
+      return "market";
+    }
+    return "other";
+  }
+
+  function syncPageContextUi() {
+    const pageKind = getCurrentPageKind();
+    if (refs.searchButton) {
+      const blockedByPage = pageKind === "other";
+      refs.searchButton.disabled = state.loading || blockedByPage;
+    }
+
+    if (refs.goNetworkButton) {
+      refs.goNetworkButton.classList.toggle("is-active", pageKind === "network");
+    }
+    if (refs.goMarketButton) {
+      refs.goMarketButton.classList.toggle("is-active", pageKind === "market");
+    }
+  }
+
+  function lockPageScroll() {
+    if (scrollLockState.locked) {
+      return;
+    }
+
+    const html = document.documentElement;
+    const body = document.body;
+    if (!html || !body) {
+      return;
+    }
+
+    const scrollbarWidth = Math.max(0, window.innerWidth - html.clientWidth);
+    scrollLockState.htmlOverflow = html.style.overflow || "";
+    scrollLockState.bodyOverflow = body.style.overflow || "";
+    scrollLockState.htmlPaddingRight = html.style.paddingRight || "";
+    scrollLockState.bodyPaddingRight = body.style.paddingRight || "";
+
+    html.classList.add("lns-page-scroll-locked");
+    body.classList.add("lns-page-scroll-locked");
+
+    if (scrollbarWidth > 0) {
+      html.style.paddingRight = `${scrollbarWidth}px`;
+      body.style.paddingRight = `${scrollbarWidth}px`;
+    }
+
+    scrollLockState.locked = true;
+  }
+
+  function unlockPageScroll() {
+    if (!scrollLockState.locked) {
+      return;
+    }
+
+    const html = document.documentElement;
+    const body = document.body;
+    if (!html || !body) {
+      return;
+    }
+
+    html.classList.remove("lns-page-scroll-locked");
+    body.classList.remove("lns-page-scroll-locked");
+
+    html.style.overflow = scrollLockState.htmlOverflow;
+    body.style.overflow = scrollLockState.bodyOverflow;
+    html.style.paddingRight = scrollLockState.htmlPaddingRight;
+    body.style.paddingRight = scrollLockState.bodyPaddingRight;
+
+    scrollLockState.locked = false;
+  }
+
+  function closeOverlay() {
+    stopHunterObserver();
+    unlockPageScroll();
+    refs.overlay?.remove();
+  }
+
+  function resetRefs() {
+    Object.keys(refs).forEach((key) => {
+      delete refs[key];
+    });
+  }
+
+  function reopenOverlay() {
+    stopHunterObserver();
+    unlockPageScroll();
+    refs.overlay?.remove();
+    resetRefs();
+    createOverlay();
+  }
+
+  function openNoteDialog(initialValue) {
+    return new Promise((resolve) => {
+      const host = refs.overlay || document.body;
+      const backdrop = document.createElement("div");
+      backdrop.className = "lns-note-backdrop";
+      backdrop.innerHTML = `
+        <div class="lns-note-modal" role="dialog" aria-modal="true" aria-label="${t("Nota para este contato", "Note for this contact")}">
+          <h3 class="lns-note-title">${t("Nota para este contato", "Note for this contact")}</h3>
+          <p class="lns-note-subtitle">${t("Deixe vazio para remover a nota", "Leave empty to remove the note")}</p>
+          <input class="lns-note-input" type="text" />
+          <div class="lns-note-actions">
+            <button class="lns-btn" type="button" data-note-cancel>${t("Cancelar", "Cancel")}</button>
+            <button class="lns-btn lns-btn-primary" type="button" data-note-save>${t("Salvar", "Save")}</button>
+          </div>
+        </div>
+      `;
+
+      host.appendChild(backdrop);
+
+      const input = backdrop.querySelector(".lns-note-input");
+      const cancelButton = backdrop.querySelector("[data-note-cancel]");
+      const saveButton = backdrop.querySelector("[data-note-save]");
+
+      if (!(input instanceof HTMLInputElement) || !(cancelButton instanceof HTMLElement) || !(saveButton instanceof HTMLElement)) {
+        backdrop.remove();
+        resolve(null);
+        return;
+      }
+
+      input.value = normalizeText(initialValue || "");
+
+      const finish = (value) => {
+        window.removeEventListener("keydown", onKeyDown, true);
+        backdrop.remove();
+        resolve(value);
+      };
+
+      const onKeyDown = (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          finish(null);
+          return;
+        }
+        if (event.key === "Enter") {
+          event.preventDefault();
+          finish(normalizeText(input.value));
+        }
+      };
+
+      backdrop.addEventListener("click", (event) => {
+        if (event.target === backdrop) {
+          finish(null);
+        }
+      });
+
+      cancelButton.addEventListener("click", () => finish(null));
+      saveButton.addEventListener("click", () => finish(normalizeText(input.value)));
+      window.addEventListener("keydown", onKeyDown, true);
+
+      requestAnimationFrame(() => {
+        input.focus();
+        input.select();
+      });
+    });
+  }
+
+  function formatDurationMs(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) {
+      return "0s";
+    }
+    const seconds = Math.round(ms / 1000);
+    if (seconds < 60) {
+      return `${seconds}s`;
+    }
+    const min = Math.floor(seconds / 60);
+    const sec = seconds % 60;
+    return `${min}m ${sec}s`;
+  }
+
+  function getFilteredMatches() {
+    if (state.viewFilter === "high") {
+      return state.matches.filter((item) => item.affinity >= 90);
+    }
+    if (state.viewFilter === "medium") {
+      return state.matches.filter((item) => item.affinity >= 60 && item.affinity < 90);
+    }
+    return state.matches;
+  }
+
+  function getSortedMatches(items) {
+    const sorted = [...items];
+    if (state.sortBy === "name") {
+      sorted.sort((a, b) => {
+        const nameA = normalizeText(a.name || "");
+        const nameB = normalizeText(b.name || "");
+        const cmp = nameA.localeCompare(nameB, "pt-BR", { sensitivity: "base" });
+        return state.sortDir === "asc" ? cmp : -cmp;
+      });
+      return sorted;
+    }
+
+    sorted.sort((a, b) => {
+      const diff = Number(b.affinity || 0) - Number(a.affinity || 0);
+      return state.sortDir === "asc" ? -diff : diff;
+    });
+    return sorted;
+  }
+
+  function updateTabsUi() {
+    if (!refs.tabs) {
+      return;
+    }
+    refs.tabs.forEach((tab) => {
+      const active = tab.getAttribute("data-filter") === state.viewFilter;
+      tab.classList.toggle("is-active", active);
+    });
+  }
+
+  function updateSortUi() {
+    if (!refs.sortAffinity || !refs.sortName) {
+      return;
+    }
+    const affinityArrow = state.sortBy === "affinity" ? (state.sortDir === "asc" ? "↑" : "↓") : "";
+    const nameArrow = state.sortBy === "name" ? (state.sortDir === "asc" ? "↑" : "↓") : "";
+
+    refs.sortAffinity.textContent = `${t("Afinidade", "Affinity")} ${affinityArrow}`.trim();
+    refs.sortName.textContent = `${t("Nome", "Name")} ${nameArrow}`.trim();
+    refs.sortAffinity.classList.toggle("is-active", state.sortBy === "affinity");
+    refs.sortName.classList.toggle("is-active", state.sortBy === "name");
+  }
+
+  function hasMixedStylizedScripts(name) {
+    const text = normalizeText(name);
+    if (!text) {
+      return false;
+    }
+    const hasLatin = /[A-Za-z]/.test(text);
+    const hasCyrillic = /[\u0400-\u04FF]/.test(text);
+    const hasGreek = /[\u0370-\u03FF]/.test(text);
+    return hasLatin && (hasCyrillic || hasGreek);
+  }
+
+  function isOpaqueDisplayToken(name) {
+    const normalized = normalizePublicIdentifier(name);
+    if (!normalized) {
+      return false;
+    }
+    if (isOpaquePublicIdentifier(normalized)) {
+      return true;
+    }
+    if (/\s/.test(String(name || ""))) {
+      return false;
+    }
+    // Long single-token ids (internal/opaque) should not be used as display names.
+    return normalized.length >= 22 && /[0-9]/.test(normalized);
+  }
+
+  function getNameFromProfileUrl(profileUrl) {
+    const direct = getDirectLinkedinProfileUrl(profileUrl);
+    if (!direct) {
+      return "";
+    }
+    try {
+      const parsed = new URL(direct);
+      const match = parsed.pathname.match(/^\/in\/([^/]+)/i);
+      const slug = normalizePublicIdentifier(match?.[1] || "");
+      if (!isLikelyPublicIdentifier(slug)) {
+        return "";
+      }
+      return formatIdentifierAsName(slug);
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function extractNameFromResolvedUrl(resolvedUrl) {
+    const direct = getDirectLinkedinProfileUrl(resolvedUrl);
+    if (!direct) {
+      return "";
+    }
+    try {
+      const parsed = new URL(direct);
+      const slug = normalizePublicIdentifier((parsed.pathname.match(/^\/in\/([^/]+)/i) || [])[1] || "");
+      if (!slug || isOpaquePublicIdentifier(slug)) {
+        return "";
+      }
+      const slugName = formatIdentifierAsName(slug);
+      return isLikelyPersonName(slugName) ? slugName : "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function decodeHtmlEntities(value) {
+    const text = String(value || "");
+    if (!text) {
+      return "";
+    }
+    return text
+      .replace(/&amp;/gi, "&")
+      .replace(/&quot;/gi, "\"")
+      .replace(/&#39;/gi, "'")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">");
+  }
+
+  function stripHtmlTags(value) {
+    return String(value || "").replace(/<[^>]+>/g, " ");
+  }
+
+  function extractCanonicalProfileUrlFromHtml(html) {
+    const text = String(html || "");
+    if (!text) {
+      return "";
+    }
+    try {
+      const doc = new DOMParser().parseFromString(text, "text/html");
+      const domHref = normalizeText(doc.querySelector("link[rel='canonical']")?.getAttribute("href") || "");
+      const domUrl = getDirectLinkedinProfileUrl(decodeHtmlEntities(domHref));
+      if (domUrl) {
+        return domUrl;
+      }
+    } catch (_) {
+      // ignore parser failures and fallback to regex
+    }
+
+    const linkTagMatch = text.match(/<link[^>]*rel=["']canonical["'][^>]*>/i);
+    if (!linkTagMatch) {
+      return "";
+    }
+    const tag = linkTagMatch[0];
+    const hrefMatch = tag.match(/href=["']([^"']+)["']/i);
+    const href = decodeHtmlEntities(normalizeText(hrefMatch?.[1] || ""));
+    return getDirectLinkedinProfileUrl(href);
+  }
+
+  function extractPublicIdentifierFromHtml(html) {
+    const text = String(html || "");
+    if (!text) {
+      return "";
+    }
+
+    const canonicalUrl = extractCanonicalProfileUrlFromHtml(text);
+    const fromCanonical = normalizePublicIdentifier(
+      (new URL(canonicalUrl || "https://www.linkedin.com").pathname.match(/^\/in\/([^/]+)/i) || [])[1] || ""
+    );
+    if (isLikelyPublicIdentifier(fromCanonical)) {
+      return fromCanonical;
+    }
+
+    const patterns = [
+      /"publicIdentifier":"([^"]+)"/g,
+      /\\"publicIdentifier\\":\\"([^\\"]+)\\"/g,
+      /publicIdentifier=([A-Za-z0-9._-]+)/g,
+    ];
+    for (const regex of patterns) {
+      let match = null;
+      while ((match = regex.exec(text)) !== null) {
+        const candidate = normalizePublicIdentifier(match[1] || "");
+        if (isLikelyPublicIdentifier(candidate)) {
+          return candidate;
+        }
+      }
+    }
+    return "";
+  }
+
+  function getDisplayNameForQueue(row) {
+    const rowKey = buildProfileKey(row);
+    const cached = normalizeText(state.queueNameCache[rowKey] || "");
+    if (cached) {
+      return cached;
+    }
+    const retryAt = Number(state.queueNameRetryAt[rowKey] || 0);
+    const now = Date.now();
+    if (retryAt > now) {
+      const rawRetry = normalizeText(row?.name || "");
+      const slugRetry = getNameFromProfileUrl(row?.profileUrl || "");
+      if (rawRetry && !hasMixedStylizedScripts(rawRetry) && !isOpaqueDisplayToken(rawRetry)) {
+        return rawRetry;
+      }
+      if (slugRetry) {
+        return slugRetry;
+      }
+      return t("Contato sem nome", "Unnamed contact");
+    }
+    if (state.queueNamePending[rowKey]) {
+      const startedAt = Number(state.queueNamePendingSince[rowKey] || 0);
+      const age = startedAt > 0 ? (Date.now() - startedAt) : 0;
+      if (age <= 5000) {
+        return t("Resolvendo nome...", "Resolving name...");
+      }
+      delete state.queueNamePending[rowKey];
+      delete state.queueNamePendingSince[rowKey];
+    }
+    const raw = normalizeText(row?.name || "");
+    const slugName = getNameFromProfileUrl(row?.profileUrl || "");
+    if (raw && !hasMixedStylizedScripts(raw) && !isOpaqueDisplayToken(raw)) {
+      return raw;
+    }
+    if (slugName) {
+      return slugName;
+    }
+    if (raw && !isOpaqueDisplayToken(raw)) {
+      return raw;
+    }
+    return t("Contato sem nome", "Unnamed contact");
+  }
+
+  function getDisplayNameForRow(row) {
+    const rowKey = buildProfileKey(row);
+    const cached = normalizeText(state.queueNameCache[rowKey] || "");
+    if (cached) {
+      return cached;
+    }
+    const retryAt = Number(state.queueNameRetryAt[rowKey] || 0);
+    const now = Date.now();
+    if (retryAt > now) {
+      const rawRetry = normalizeText(row?.name || "");
+      if (rawRetry && !hasMixedStylizedScripts(rawRetry) && !isOpaqueDisplayToken(rawRetry)) {
+        return rawRetry;
+      }
+      const fromSlugRetry = getNameFromProfileUrl(row?.profileUrl || "");
+      if (fromSlugRetry) {
+        return fromSlugRetry;
+      }
+      return t("Contato sem nome", "Unnamed contact");
+    }
+    if (state.queueNamePending[rowKey]) {
+      const startedAt = Number(state.queueNamePendingSince[rowKey] || 0);
+      const age = startedAt > 0 ? (Date.now() - startedAt) : 0;
+      if (age <= 5000) {
+        return t("Resolvendo nome...", "Resolving name...");
+      }
+      delete state.queueNamePending[rowKey];
+      delete state.queueNamePendingSince[rowKey];
+    }
+    const raw = normalizeText(row?.name || "");
+    if (raw && !hasMixedStylizedScripts(raw) && !isOpaqueDisplayToken(raw)) {
+      return raw;
+    }
+    const fromSlug = getNameFromProfileUrl(row?.profileUrl || "");
+    if (fromSlug) {
+      return fromSlug;
+    }
+    if (raw && !isOpaqueDisplayToken(raw)) {
+      return raw;
+    }
+    return t("Contato sem nome", "Unnamed contact");
+  }
+
+  function isUnknownQueueName(name) {
+    const normalized = normalizeForMatch(name);
+    return normalized === normalizeForMatch(t("Contato sem nome", "Unnamed contact"));
+  }
+
+  function buildNameEnrichCandidates(rows) {
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return [];
+    }
+    return rows
+      .map((row) => ({
+        key: buildProfileKey(row),
+        profileUrl: getSafeProfilePath(row),
+        name: getDisplayNameForRow(row),
+      }))
+      .filter((item) => normalizeIdentifier(item.key))
+      .filter((item) => isUnknownQueueName(item.name))
+      .filter((item) => {
+        const retryAt = Number(state.queueNameRetryAt[normalizeIdentifier(item.key)] || 0);
+        return retryAt <= Date.now();
+      })
+      .filter((item) => normalizeText(item.profileUrl || "").includes("/in/"));
+  }
+
+  function extractNameFromProfileHtml(html) {
+    const text = String(html || "");
+    if (!text) {
+      return "";
+    }
+
+    const fromPublicId = formatIdentifierAsName(extractPublicIdentifierFromHtml(text));
+    if (isLikelyPersonName(fromPublicId)) {
+      return fromPublicId;
+    }
+
+    const firstNameMatch = text.match(/"firstName":"([^"]+)"/);
+    const lastNameMatch = text.match(/"lastName":"([^"]+)"/);
+    const firstName = normalizeText(decodeUriComponentSafe(firstNameMatch?.[1] || ""));
+    const lastName = normalizeText(decodeUriComponentSafe(lastNameMatch?.[1] || ""));
+    const fullName = normalizeText(`${firstName} ${lastName}`);
+    if (isLikelyPersonName(fullName) && !hasMixedStylizedScripts(fullName) && !isOpaqueDisplayToken(fullName)) {
+      return fullName;
+    }
+
+    const ogTitleMatch = text.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
+    const ogTitle = normalizeText(ogTitleMatch?.[1] || "");
+    if (ogTitle) {
+      const clean = normalizeText(ogTitle.replace(/\s*\|\s*LinkedIn.*$/i, ""));
+      if (isLikelyPersonName(clean) && !hasMixedStylizedScripts(clean) && !isOpaqueDisplayToken(clean)) {
+        return clean;
+      }
+    }
+
+    const titleMatch = text.match(/<title[^>]*>([^<]+)<\/title>/i);
+    const title = normalizeText(titleMatch?.[1] || "");
+    if (!title) {
+      return "";
+    }
+    const cleanTitle = normalizeText(title.replace(/\s*\|\s*LinkedIn.*$/i, "").replace(/\s*-\s*LinkedIn.*$/i, ""));
+    if (isLikelyPersonName(cleanTitle) && !hasMixedStylizedScripts(cleanTitle) && !isOpaqueDisplayToken(cleanTitle)) {
+      return cleanTitle;
+    }
+
+    const headingMatch = text.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/i);
+    const headingText = normalizeText(decodeHtmlEntities(stripHtmlTags(headingMatch?.[1] || "")));
+    if (isLikelyPersonName(headingText) && !isOpaqueDisplayToken(headingText)) {
+      return headingText;
+    }
+    return "";
+  }
+
+  async function enrichQueueNamesIfNeeded(queue) {
+    if (state.queueNameEnriching) {
+      return false;
+    }
+
+    const unknownItems = queue
+      .filter((item) => isUnknownQueueName(item.name))
+      .filter((item) => normalizeText(item.profileUrl || "").includes("/in/"))
+      .slice(0, 2);
+
+    if (unknownItems.length === 0) {
+      return false;
+    }
+
+    state.queueNameEnriching = true;
+    let changed = false;
+    let stateUpdated = false;
+    try {
+      for (const item of unknownItems) {
+        const key = normalizeIdentifier(item.key || "");
+        if (!key) {
+          continue;
+        }
+        if (normalizeText(state.queueNameCache[key] || "")) {
+          continue;
+        }
+        const retryAt = Number(state.queueNameRetryAt[key] || 0);
+        if (retryAt > Date.now()) {
+          continue;
+        }
+        const url = normalizeText(item.profileUrl || "");
+        if (!url) {
+          continue;
+        }
+
+        state.queueNamePending[key] = true;
+        state.queueNamePendingSince[key] = Date.now();
+        stateUpdated = true;
+
+        try {
+          const controller = new AbortController();
+          const timeoutId = window.setTimeout(() => controller.abort(), 4500);
+          const response = await fetch(url, {
+            method: "GET",
+            credentials: "include",
+            headers: {
+              accept: "text/html,application/xhtml+xml",
+            },
+            signal: controller.signal,
+          });
+          window.clearTimeout(timeoutId);
+          if (!response.ok) {
+            delete state.queueNamePending[key];
+            delete state.queueNamePendingSince[key];
+            state.queueNameRetryAt[key] = Date.now() + 90_000;
+            stateUpdated = true;
+            continue;
+          }
+          const resolvedFromUrl = extractNameFromResolvedUrl(response.url || "");
+          if (resolvedFromUrl) {
+            state.queueNameCache[key] = resolvedFromUrl;
+            delete state.queueNamePending[key];
+            delete state.queueNamePendingSince[key];
+            delete state.queueNameRetryAt[key];
+            changed = true;
+            stateUpdated = true;
+            continue;
+          }
+          const html = await response.text();
+          const realName = extractNameFromProfileHtml(html);
+          if (!realName) {
+            delete state.queueNamePending[key];
+            delete state.queueNamePendingSince[key];
+            state.queueNameRetryAt[key] = Date.now() + 90_000;
+            stateUpdated = true;
+            continue;
+          }
+          state.queueNameCache[key] = realName;
+          delete state.queueNamePending[key];
+          delete state.queueNamePendingSince[key];
+          delete state.queueNameRetryAt[key];
+          changed = true;
+          stateUpdated = true;
+        } catch (_) {
+          delete state.queueNamePending[key];
+          delete state.queueNamePendingSince[key];
+          state.queueNameRetryAt[key] = Date.now() + 90_000;
+          stateUpdated = true;
+          // ignore single failure and keep flow
+        }
+      }
+    } finally {
+      state.queueNameEnriching = false;
+      if (stateUpdated || changed) {
+        renderActionQueue();
+      }
+    }
+    return changed || stateUpdated;
+  }
+
+  async function enrichVisibleNamesIfNeeded(rows) {
+    if (state.queueNameEnriching) {
+      return;
+    }
+    const candidates = buildNameEnrichCandidates(rows).slice(0, 2);
+    if (candidates.length === 0) {
+      return;
+    }
+
+    const queueLike = candidates.map((item) => ({
+      key: item.key,
+      profileUrl: item.profileUrl,
+      name: item.name,
+    }));
+    const changed = await enrichQueueNamesIfNeeded(queueLike);
+    if (changed) {
+      renderResults();
+    }
+  }
+
+  function buildActionQueue() {
+    const queue = [];
+    for (const row of state.matches) {
+      const meta = getMetaForRow(row);
+      let label = "";
+      if (meta.status === "followup") {
+        label = meta.note
+          ? t("Executar follow-up", "Execute follow-up")
+          : t("Follow-up sem nota", "Follow-up without note");
+      } else if (meta.status === "contatado" && !meta.note) {
+        label = t("Registrar próximo passo", "Register next step");
+      } else if (meta.status === "novo" && Number(row.affinity || 0) >= 90) {
+        label = t("Primeiro contato", "First outreach");
+      }
+
+      if (!label) {
+        continue;
+      }
+
+      queue.push({
+        key: buildProfileKey(row),
+        name: getDisplayNameForQueue(row),
+        profileUrl: getSafeProfilePath(row),
+        label,
+      });
+    }
+
+    queue.sort((a, b) => normalizeText(a.name).localeCompare(normalizeText(b.name), "pt-BR", { sensitivity: "base" }));
+    return queue.slice(0, 8);
+  }
+
+  function renderActionQueue() {
+    if (!refs.actionQueueList) {
+      return;
+    }
+    state.actionQueue = buildActionQueue();
+    if (refs.actionQueueCount) {
+      refs.actionQueueCount.textContent = String(state.actionQueue.length);
+    }
+
+    if (state.actionQueue.length === 0) {
+      refs.actionQueueList.innerHTML = `<div class="lns-action-empty">${t("Sem ações pendentes hoje.", "No pending actions for today.")}</div>`;
+      return;
+    }
+
+    refs.actionQueueList.innerHTML = state.actionQueue.map((item) => `
+      <button class="lns-action-item" type="button" data-open-action="${escapeHtml(item.profileUrl || "")}">
+        <span class="lns-action-name">${escapeHtml(item.name || t("Contato", "Contact"))}</span>
+        <span class="lns-action-label">${escapeHtml(item.label)}</span>
+      </button>
+    `).join("");
+
+    enrichQueueNamesIfNeeded(state.actionQueue).catch(() => {});
+  }
+
+  function updateSessionDashboard() {
+    if (!refs.sessionNew) {
+      return;
+    }
+    refs.sessionNew.textContent = String(state.sessionStats.newLeads);
+    refs.sessionRepeated.textContent = String(state.sessionStats.repeatedLeads);
+    refs.sessionAvg.textContent = formatDurationMs(state.runStats.avgMs || 0);
+    refs.sessionRate.textContent = `${state.runStats.rate || 0}%`;
+  }
+
+  function updateSummary() {
+    if (!refs.summaryMatches) {
+      return;
+    }
+    const total = state.matches.length;
+    const filtered = getFilteredMatches().length;
+    const rate = state.scanned > 0 ? Math.round((total / state.scanned) * 100) : 0;
+    const elapsed = formatDurationMs((state.scanEndedAt || Date.now()) - (state.scanStartedAt || Date.now()));
+
+    refs.summaryMatches.textContent = String(total);
+    refs.summaryScanned.textContent = String(state.scanned);
+    refs.summaryRate.textContent = `${rate}%`;
+    refs.summaryTime.textContent = elapsed;
+    refs.summaryFiltered.textContent = String(filtered);
+    updateSessionDashboard();
+    renderActionQueue();
+    updateTabsUi();
+    updateSortUi();
+  }
+
+  function toCsvValue(value) {
+    const text = String(value ?? "");
+    return `"${text.replaceAll('"', '""')}"`;
+  }
+
+  function downloadTextFile(filename, text, mimeType) {
+    const blob = new Blob([text], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function exportVisibleCsv() {
+    const rows = getVisibleRows();
+    const header = ["name", "headline", "affinity", "source", "status", "note", "profileUrl"];
+    const lines = [header.map(toCsvValue).join(",")];
+
+    rows.forEach((row) => {
+      const meta = getMetaForRow(row);
+      lines.push([
+        toCsvValue(row.name),
+        toCsvValue(row.headline),
+        toCsvValue(row.affinity),
+        toCsvValue(row.source || "Rede"),
+        toCsvValue(meta.status),
+        toCsvValue(meta.note),
+        toCsvValue(getSafeProfilePath(row)),
+      ].join(","));
+    });
+
+    const stamp = new Date().toISOString().replaceAll(":", "-");
+    downloadTextFile(`linkedin-networking-${stamp}.csv`, lines.join("\n"), "text/csv;charset=utf-8");
+  }
+
+  function exportVisibleJson() {
+    const rows = getVisibleRows().map((row) => {
+      const meta = getMetaForRow(row);
+      return {
+        name: row.name,
+        headline: row.headline,
+        affinity: row.affinity,
+        source: row.source || "Rede",
+        status: meta.status,
+        note: meta.note,
+        profileUrl: getSafeProfilePath(row),
+        publicIdentifier: row.publicIdentifier || "",
+      };
+    });
+
+    const stamp = new Date().toISOString().replaceAll(":", "-");
+    downloadTextFile(
+      `linkedin-networking-${stamp}.json`,
+      JSON.stringify(rows, null, 2),
+      "application/json;charset=utf-8"
+    );
+  }
+
+  function getConnectionNodes(data) {
+    const included = Array.isArray(data?.included) ? data.included : [];
+
+    return included.filter((item) => {
+      const type = String(item?.$type ?? "");
+      return type.includes("identity.profile.Profile") || type.includes("identity.shared.MiniProfile");
+    });
+  }
+
+  function buildConnectionEndpointList(start, count) {
+    const dashBase = "https://www.linkedin.com/voyager/api/relationships/dash/connections";
+
+    const endpoints = [
+      { key: "dash-basic", url: `${dashBase}?count=${count}&start=${start}` },
+      { key: "dash-viewer", url: `${dashBase}?q=viewer&count=${count}&start=${start}` },
+    ];
+
+    const memberIdentity = getMemberIdentity();
+    if (memberIdentity) {
+      endpoints.push({
+        key: "dash-member-identity",
+        url: `${dashBase}?q=memberIdentity&memberIdentity=${encodeURIComponent(memberIdentity)}&count=${count}&start=${start}`,
+      });
+    }
+
+    return endpoints;
+  }
+
+  function buildProfileRecord(node, targetArea) {
+    const firstName = readText(node?.firstName);
+    const lastName = readText(node?.lastName);
+    const fullName = normalizeText(`${firstName} ${lastName}`) || "Sem nome";
+    const headline = readText(node?.headline);
+    const candidateIdentifier = normalizePublicIdentifier(readText(node?.publicIdentifier));
+    const publicIdentifier = isLikelyPublicIdentifier(candidateIdentifier) ? candidateIdentifier : "";
+    const affinity = calculateScore(headline, targetArea);
+
+    return {
+      name: fullName,
+      headline: normalizeText(headline) || "Sem headline",
+      publicIdentifier,
+      sourceIdentifier: candidateIdentifier,
+      profileUrl: publicIdentifier ? `https://www.linkedin.com/in/${encodeURIComponent(publicIdentifier)}/` : "",
+      avatarUrl: "",
+      source: "Rede",
+      affinity,
+    };
+  }
+
+  function mergeSourceLabel(current, next) {
+    const raw = [current, next]
+      .map((value) => normalizeText(value))
+      .filter(Boolean)
+      .join("|");
+    const hasNetwork = /rede/i.test(raw);
+    const hasMarket = /mercado/i.test(raw);
+    if (hasNetwork && hasMarket) {
+      return "Ambos";
+    }
+    if (hasMarket) {
+      return "Mercado";
+    }
+    return "Rede";
+  }
+
+  function upsertMatchRow(row) {
+    const key = normalizeIdentifier(row.publicIdentifier || row.sourceIdentifier || row.profileUrl || row.name);
+    if (!key) {
+      return;
+    }
+    const current = state.matchIndex.get(key);
+    if (!current) {
+      if (state.sessionStats.seenKeys.has(key)) {
+        state.runStats.repeatedLeads += 1;
+      } else {
+        state.runStats.newLeads += 1;
+        state.sessionStats.seenKeys.add(key);
+      }
+      state.matchIndex.set(key, row);
+      return;
+    }
+
+    const preferred = row.affinity >= current.affinity ? row : current;
+    const merged = {
+      ...current,
+      ...preferred,
+      source: mergeSourceLabel(current.source, row.source),
+      degree: normalizeText(current.degree || row.degree || ""),
+      affinity: Math.max(Number(current.affinity || 0), Number(row.affinity || 0)),
+      name: normalizeText(preferred.name || current.name || row.name || ""),
+      headline: normalizeText(preferred.headline || current.headline || row.headline || ""),
+      publicIdentifier: normalizeText(preferred.publicIdentifier || current.publicIdentifier || row.publicIdentifier || ""),
+      sourceIdentifier: normalizeText(preferred.sourceIdentifier || current.sourceIdentifier || row.sourceIdentifier || ""),
+      profileUrl: normalizeText(preferred.profileUrl || current.profileUrl || row.profileUrl || ""),
+      avatarUrl: normalizeText(preferred.avatarUrl || current.avatarUrl || row.avatarUrl || ""),
+    };
+    state.matchIndex.set(key, merged);
+  }
+
+  function processNetworkingData(data) {
+    const profiles = getConnectionNodes(data);
+    state.scanned += profiles.length;
+
+    const rows = profiles
+      .map((profile) => buildProfileRecord(profile, state.targetArea))
+      .filter((profile) => profile.affinity > 0);
+    rows.forEach(upsertMatchRow);
+    state.matches = [...state.matchIndex.values()];
+  }
+
+  async function fetchLinkedinNetworking(start = 0, count = 50) {
+    const csrfToken = getCsrfToken();
+    if (!csrfToken) {
+      throw new Error(t("Token CSRF não encontrado. Confirme se você está logado no LinkedIn.", "CSRF token not found. Confirm you are logged into LinkedIn."));
+    }
+
+    const headerVariants = [
+      {
+        "csrf-token": csrfToken,
+        "x-restli-protocol-version": "2.0.0",
+        accept: "application/vnd.linkedin.normalized+json+2.1",
+      },
+    ];
+
+    const endpoints = buildConnectionEndpointList(start, count);
+    const failures = [];
+
+    const preferredEndpoint = state.connectionStrategyKey
+      ? endpoints.find((entry) => entry.key === state.connectionStrategyKey)
+      : null;
+
+    const requestPlan = [];
+    if (preferredEndpoint) {
+      requestPlan.push({
+        key: preferredEndpoint.key,
+        url: preferredEndpoint.url,
+        headerIndex: state.connectionHeaderVariant,
+      });
+    } else {
+      for (const endpoint of endpoints) {
+        for (let headerIndex = 0; headerIndex < headerVariants.length; headerIndex += 1) {
+          requestPlan.push({
+            key: endpoint.key,
+            url: endpoint.url,
+            headerIndex,
+          });
+        }
+      }
+    }
+
+    for (const requestItem of requestPlan) {
+      const headers = headerVariants[requestItem.headerIndex] || headerVariants[0];
+      let response = null;
+      try {
+        response = await fetch(requestItem.url, {
+          method: "GET",
+          credentials: "include",
+          headers,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        failures.push(`ERR @ ${requestItem.url} -> ${message}`);
+        continue;
+      }
+
+      if (response.ok) {
+        state.connectionStrategyKey = requestItem.key;
+        state.connectionHeaderVariant = requestItem.headerIndex;
+        return response.json();
+      }
+
+      let detail = "";
+      try {
+        detail = (await response.text()).slice(0, 180);
+      } catch (_) {
+        detail = "";
+      }
+
+      failures.push(`${response.status} @ ${requestItem.url}${detail ? ` -> ${detail}` : ""}`);
+
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(t("LinkedIn bloqueou a consulta (401/403). Recarregue a página e confirme login ativo.", "LinkedIn blocked the request (401/403). Reload the page and confirm active login."));
+      }
+      if (response.status === 429) {
+        throw new Error(t("Rate limit do LinkedIn (429). Aguarde alguns minutos e tente novamente.", "LinkedIn rate limit (429). Wait a few minutes and try again."));
+      }
+    }
+
+    state.connectionStrategyKey = "";
+    state.connectionHeaderVariant = 0;
+
+    throw new Error(
+      `${t("Falha ao consultar conexões Voyager", "Failed to query Voyager connections")} (start=${start}, count=${count}). `
+      + `${t("Tentativas", "Attempts")}: ${failures.join(" | ")}`
+    );
+  }
+
+  async function runNetworkScanner() {
+    let start = 0;
+    const pageSize = 50;
+    const maxPages = 20;
+    let apiFallbackToDom = false;
+
+    updateStatus(`${t("Iniciando varredura (Rede) para", "Starting network scan for")}: ${state.targetArea}`);
+
+    if (state.voyagerBlocked) {
+      apiFallbackToDom = true;
+      updateStatus(t("Voyager bloqueado nesta sessão. Executando scanner por DOM...", "Voyager blocked in this session. Running DOM scanner..."));
+      updateScanModeIndicator();
+    }
+
+    for (let page = 0; page < maxPages && !apiFallbackToDom; page += 1) {
+      let data = null;
+      try {
+        data = await fetchLinkedinNetworking(start, pageSize);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes("400")) {
+          apiFallbackToDom = true;
+          state.voyagerBlocked = true;
+          updateStatus(t("Voyager retornou 400. Executando fallback por DOM (abra My Network > Connections para melhores resultados)...", "Voyager returned 400. Running DOM fallback (open My Network > Connections for better results)..."));
+          updateScanModeIndicator();
+          break;
+        }
+        throw error;
+      }
+
+      processNetworkingData(data);
+      renderResults();
+      updateProgress(page + 1, maxPages, t("Scanner de rede", "Network scanner"));
+
+      const fetchedCount = getConnectionNodes(data).length;
+      updateStatus(`${t("Escaneados", "Scanned")} ${state.scanned} ${t("perfis", "profiles")}. Matches: ${state.matches.length}.`);
+
+      if (fetchedCount < pageSize) {
+        break;
+      }
+
+      start += pageSize;
+    }
+
+    if (apiFallbackToDom) {
+      await runDomScanner();
+    }
+  }
+
+  function extractConnectionDegreeFromCard(card) {
+    if (!card) {
+      return "";
+    }
+    const selectors = [
+      ".dist-value",
+      ".entity-result__badge-text",
+      ".presence-entity__badge",
+      ".search-result__social-proof",
+    ];
+    for (const selector of selectors) {
+      const text = normalizeText(card.querySelector(selector)?.textContent || "");
+      if (!text) {
+        continue;
+      }
+      if (/(1|2|3)(?:st|nd|rd|º|o)|out of network|fora da rede/i.test(text)) {
+        return text;
+      }
+    }
+    return "";
+  }
+
+  function collectProfilesFromRoot(root, options = {}) {
+    const source = normalizeText(options.source || "Rede");
+    const excludeOverlay = options.excludeOverlay !== false;
+    const anchors = [...root.querySelectorAll('a[href*="/in/"]')]
+      .filter((anchor) => !excludeOverlay || !anchor.closest("#lns-overlay"));
+    const results = [];
+    const seen = new Set();
+
+    for (const anchor of anchors) {
+      const identifier = extractIdentifierFromHref(anchor.getAttribute("href") || anchor.href || "");
+      if (!identifier || seen.has(identifier)) {
+        continue;
+      }
+
+      let card = anchor.closest(
+        [
+          "li.mn-connection-card",
+          "li.reusable-search__result-container",
+          "div.entity-result",
+          "li.discover-person-card",
+          "div.mn-pymk-list__card-container",
+          "li.search-result",
+          "article",
+        ].join(",")
+      );
+
+      if (!card) {
+        let current = anchor.parentElement;
+        let hops = 0;
+        while (current && hops < 7) {
+          if (current.matches("li, article, div")) {
+            const text = normalizeText(current.textContent || "");
+            if (text.length >= 40) {
+              card = current;
+              break;
+            }
+          }
+          current = current.parentElement;
+          hops += 1;
+        }
+      }
+
+      if (!card) {
+        continue;
+      }
+
+      const profileAnchor = getBestProfileAnchor(card, anchor);
+      const canonicalCard = profileAnchor?.closest(
+        [
+          "li.reusable-search__result-container",
+          "div.entity-result",
+          "li.search-result",
+          "article",
+          "li.mn-connection-card",
+          "li.discover-person-card",
+        ].join(",")
+      ) || card;
+      const rawName = extractNameFromCard(canonicalCard, profileAnchor, identifier);
+      const provisionalName = resolveSafeDisplayName(rawName, "", identifier);
+      const headlineFromSelectors = extractHeadlineFromCard(canonicalCard, profileAnchor);
+      const headlineFromText = extractHeadlineFromCardText(canonicalCard, provisionalName);
+      const headline = normalizeText(headlineFromSelectors) === "Sem headline"
+        ? (headlineFromText || "Sem headline")
+        : headlineFromSelectors;
+      const avatarUrl = extractAvatarFromCard(canonicalCard, profileAnchor);
+      const degree = extractConnectionDegreeFromCard(canonicalCard);
+      const baseAffinity = calculateScore(headline, state.targetArea);
+      const fullCardText = source === "Mercado"
+        ? normalizeText((canonicalCard?.textContent || "").replace(/\s+/g, " ").slice(0, 420))
+        : "";
+      const fallbackAffinity = source === "Mercado" ? calculateScore(fullCardText, state.targetArea) : 0;
+      const affinity = Math.max(baseAffinity, fallbackAffinity);
+      if (affinity <= 0) {
+        continue;
+      }
+
+      const anchorHref = profileAnchor?.getAttribute("href") || profileAnchor?.href || "";
+      const directProfileUrl = getBestProfileUrlFromCard(canonicalCard, profileAnchor)
+        || getDirectLinkedinProfileUrl(anchorHref);
+      const normalizedProfileUrl = normalizeProfileUrl(anchorHref);
+      const candidateIdentifier = extractPublicIdentifierFromUrl(directProfileUrl || normalizedProfileUrl || anchorHref);
+      const fallbackIdentifier = normalizePublicIdentifier(identifier);
+      const publicIdentifier = isLikelyPublicIdentifier(candidateIdentifier)
+        ? candidateIdentifier
+        : (isLikelyPublicIdentifier(fallbackIdentifier) ? fallbackIdentifier : "");
+      const name = resolveSafeDisplayName(provisionalName, publicIdentifier, identifier);
+      const fallbackKeywords = normalizeSearchKeywords(name || fallbackIdentifier || "LinkedIn");
+      const profileUrl = directProfileUrl || (publicIdentifier
+        ? (normalizedProfileUrl || `https://www.linkedin.com/in/${encodeURIComponent(publicIdentifier)}/`)
+        : `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(fallbackKeywords)}`);
+
+      seen.add(identifier);
+      results.push({
+        name,
+        headline,
+        publicIdentifier,
+        sourceIdentifier: identifier,
+        profileUrl,
+        avatarUrl,
+        degree,
+        source,
+        affinity,
+      });
+    }
+
+    return results;
+  }
+
+  function buildMarketSearchUrl(query, page = 1) {
+    const url = new URL("https://www.linkedin.com/search/results/people/");
+    url.searchParams.set("origin", "FACETED_SEARCH");
+    url.searchParams.set("network", JSON.stringify(["S", "O"]));
+    url.searchParams.set("page", String(page));
+    const normalizedQuery = normalizeText(query);
+    if (normalizedQuery) {
+      url.searchParams.set("keywords", normalizedQuery);
+      // Use title facet to target headline/title matches (2nd/3rd degree search).
+      url.searchParams.set("title", `"${normalizedQuery}"`);
+    }
+    return url.toString();
+  }
+
+  async function fetchMarketSearchPage(query, page = 1) {
+    const url = buildMarketSearchUrl(query, page);
+    const response = await fetch(url, {
+      method: "GET",
+      credentials: "include",
+      headers: {
+        accept: "text/html,application/xhtml+xml",
+      },
+    });
+
+    if (!response.ok) {
+      throw new Error(`Busca de mercado falhou (HTTP ${response.status}).`);
+    }
+
+    const html = await response.text();
+    const parser = new DOMParser();
+    return {
+      doc: parser.parseFromString(html, "text/html"),
+      html,
+      url,
+    };
+  }
+
+  function decodeEscapedText(value) {
+    const text = normalizeText(value);
+    if (!text) {
+      return "";
+    }
+    try {
+      return JSON.parse(`"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`);
+    } catch (_) {
+      return text
+        .replace(/\\u([\dA-Fa-f]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+        .replace(/\\"/g, '"')
+        .replace(/\\n/g, " ")
+        .replace(/\\\\/g, "\\");
+    }
+  }
+
+  function collectProfilesFromEmbeddedJson(htmlText) {
+    const html = normalizeText(htmlText);
+    if (!html) {
+      return [];
+    }
+
+    const rows = [];
+    const seen = new Set();
+    const profileRegex = /"publicIdentifier":"([^"]+)"/g;
+    let match = null;
+    while ((match = profileRegex.exec(html)) !== null) {
+      const publicIdentifier = normalizeIdentifier(decodeEscapedText(match[1]));
+      if (!isLikelyPublicIdentifier(publicIdentifier) || seen.has(publicIdentifier)) {
+        continue;
+      }
+
+      const start = Math.max(0, match.index - 900);
+      const end = Math.min(html.length, match.index + 1800);
+      const windowText = html.slice(start, end);
+
+      const firstName = decodeEscapedText((windowText.match(/"firstName":"([^"]*)"/) || [])[1] || "");
+      const lastName = decodeEscapedText((windowText.match(/"lastName":"([^"]*)"/) || [])[1] || "");
+      const headline = decodeEscapedText((windowText.match(/"headline":"([^"]*)"/) || [])[1] || "");
+      const imageUrl = decodeEscapedText((windowText.match(/"rootUrl":"([^"]+)"/) || [])[1] || "");
+      const artifactPath = decodeEscapedText((windowText.match(/"fileIdentifyingUrlPathSegment":"([^"]+)"/) || [])[1] || "");
+      const fullName = normalizeText(`${firstName} ${lastName}`) || formatIdentifierAsName(publicIdentifier) || "Perfil do LinkedIn";
+      const normalizedHeadline = normalizeText(headline);
+      const affinity = calculateScore(normalizedHeadline, state.targetArea);
+      if (affinity <= 0) {
+        continue;
+      }
+
+      let avatarUrl = "";
+      if (imageUrl && artifactPath) {
+        avatarUrl = `${imageUrl}${artifactPath}`;
+      } else if (imageUrl) {
+        avatarUrl = imageUrl;
+      }
+
+      seen.add(publicIdentifier);
+      rows.push({
+        name: fullName,
+        headline: normalizedHeadline || "Sem headline",
+        publicIdentifier,
+        sourceIdentifier: publicIdentifier,
+        profileUrl: `https://www.linkedin.com/in/${encodeURIComponent(publicIdentifier)}/`,
+        avatarUrl,
+        degree: "",
+        source: "Mercado",
+        affinity,
+      });
+    }
+
+    return rows;
+  }
+
+  async function runMarketScanner() {
+    const currentPath = String(window.location.pathname || "").replace(/\/+$/, "");
+    const onPeopleSearchPage = currentPath === "/search/results/people";
+    if (onPeopleSearchPage) {
+      const maxPages = 14;
+      let noGrowth = 0;
+      let previousCount = state.matches.length;
+
+      const rowsFromCurrentDom = collectProfilesFromRoot(document, {
+        excludeOverlay: true,
+        source: "Mercado",
+      });
+      state.scanned += rowsFromCurrentDom.length;
+      rowsFromCurrentDom.forEach(upsertMatchRow);
+      state.matches = [...state.matchIndex.values()];
+      renderResults();
+      updateProgress(0, maxPages, t("Mercado", "Market"));
+
+      for (let page = 1; page <= maxPages; page += 1) {
+        let payload = null;
+        try {
+          payload = await fetchMarketSearchPage(state.targetArea, page);
+        } catch (error) {
+          if (page === 1 && rowsFromCurrentDom.length === 0) {
+            throw error;
+          }
+          break;
+        }
+
+        const rowsFromDom = collectProfilesFromRoot(payload.doc, {
+          excludeOverlay: false,
+          source: "Mercado",
+        });
+        const rowsFromEmbedded = collectProfilesFromEmbeddedJson(payload.html);
+        const rows = [...rowsFromDom, ...rowsFromEmbedded];
+
+        state.scanned += rows.length;
+        rows.forEach(upsertMatchRow);
+        state.matches = [...state.matchIndex.values()];
+        renderResults();
+        updateProgress(page, maxPages, t("Mercado", "Market"));
+
+        const grown = state.matches.length > previousCount;
+        previousCount = state.matches.length;
+        noGrowth = grown ? 0 : (noGrowth + 1);
+
+        updateStatus(
+          `${t("Mercado", "Market")}: ${t("página", "page")} ${page}/${maxPages}. `
+          + `DOM ${t("atual", "current")} ${rowsFromCurrentDom.length} + ${t("página", "page")} ${rowsFromDom.length} + embedded ${rowsFromEmbedded.length}. `
+          + `${t("Escaneados", "Scanned")} ${state.scanned}. Matches ${state.matches.length}.`
+        );
+
+        if (rows.length === 0 || noGrowth >= 4) {
+          break;
+        }
+
+        await sleep(320 + Math.floor(Math.random() * 260));
+      }
+      return;
+    }
+
+    const maxPages = 12;
+    let noGrowth = 0;
+    let previousCount = state.matches.length;
+
+    for (let page = 1; page <= maxPages; page += 1) {
+      let payload = null;
+      try {
+        payload = await fetchMarketSearchPage(state.targetArea, page);
+      } catch (error) {
+        if (page === 1) {
+          throw error;
+        }
+        break;
+      }
+
+      const rowsFromDom = collectProfilesFromRoot(payload.doc, {
+        excludeOverlay: false,
+        source: "Mercado",
+      });
+      const rowsFromEmbedded = collectProfilesFromEmbeddedJson(payload.html);
+      const rows = [...rowsFromDom, ...rowsFromEmbedded];
+
+      state.scanned += rows.length;
+      rows.forEach(upsertMatchRow);
+      state.matches = [...state.matchIndex.values()];
+      renderResults();
+      updateProgress(page, maxPages, t("Mercado", "Market"));
+
+      const grown = state.matches.length > previousCount;
+      previousCount = state.matches.length;
+      noGrowth = grown ? 0 : (noGrowth + 1);
+
+      updateStatus(
+        `${t("Mercado", "Market")}: ${t("página", "page")} ${page}/${maxPages}. `
+        + `DOM ${rowsFromDom.length} + Embedded ${rowsFromEmbedded.length}. `
+        + `${t("Escaneados", "Scanned")} ${state.scanned}. Matches ${state.matches.length}.`
+      );
+
+      if (rows.length === 0 || noGrowth >= 4) {
+        break;
+      }
+
+      await sleep(380 + Math.floor(Math.random() * 320));
+    }
+  }
+
+  async function runScanner() {
+    const input = refs.areaInput?.value ?? "";
+    state.targetArea = input.trim();
+    saveUiPrefs().catch(() => {});
+
+    const pageKind = getCurrentPageKind();
+    if (pageKind === "other") {
+      updateStatus(t("Página não suportada para execução. Use Ir para Rede ou Ir para Mercado.", "Unsupported page for execution. Use Go to Network or Go to Market."));
+      syncPageContextUi();
+      return;
+    }
+    state.sourceMode = pageKind;
+    updateScanModeIndicator();
+
+    if (!state.targetArea) {
+      updateStatus(t("Informe um nicho para iniciar a busca (ex: Recrutador, DevOps, Vendas).", "Provide a niche to start searching (e.g., Recruiter, DevOps, Sales)."));
+      return;
+    }
+
+    if (state.loading) {
+      return;
+    }
+
+    state.loading = true;
+    state.matches = [];
+    state.matchIndex = new Map();
+    state.highlightedCount = 0;
+    state.connectionStrategyKey = "";
+    state.connectionHeaderVariant = 0;
+    state.scanned = 0;
+    state.runStats.newLeads = 0;
+    state.runStats.repeatedLeads = 0;
+    state.runStats.avgMs = 0;
+    state.runStats.rate = 0;
+    updateProgress(0, 1, t("Preparando scanner...", "Preparing scanner..."));
+    state.scanStartedAt = Date.now();
+    state.scanEndedAt = 0;
+    refs.searchButton.disabled = true;
+    refs.highlightButton.disabled = true;
+    refs.searchButton.textContent = getUiLabels().searchBusy;
+
+    try {
+      const mode = state.sourceMode;
+      updateStatus(`${t("Iniciando varredura", "Starting scan")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}) ${t("para", "for")}: ${state.targetArea}`);
+      if (mode === "network") {
+        await runNetworkScanner();
+      } else {
+        await runMarketScanner();
+      }
+
+      const highlighted = 0;
+      state.scanEndedAt = Date.now();
+
+      if (state.matches.length === 0) {
+        updateStatus(`${t("Nenhum match encontrado para", "No matches found for")} "${state.targetArea}".`);
+      } else {
+        updateStatus(
+          `${t("Concluído", "Completed")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}). ${state.matches.length} matches ${t("em", "in")} ${state.scanned} ${t("perfis", "profiles")}. `
+          // + `${highlighted} card(s) destacados no LinkedIn (manual).`
+          //  `Concluído. ${state.matches.length} matches em ${state.scanned} perfis. `
+          // + `${highlighted} card(s) destacados no LinkedIn (manual).`
+        );
+      }
+      updateProgress(1, 1, t("Concluído", "Completed"));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : t("Erro inesperado ao buscar conexões.", "Unexpected error while searching connections.");
+      updateStatus(message);
+    } finally {
+      state.loading = false;
+      state.scanEndedAt = state.scanEndedAt || Date.now();
+      const elapsedMs = Math.max(0, state.scanEndedAt - (state.scanStartedAt || state.scanEndedAt));
+      state.sessionStats.runs += 1;
+      state.sessionStats.totalMs += elapsedMs;
+      state.sessionStats.totalScanned += Math.max(0, Number(state.scanned) || 0);
+      state.sessionStats.totalMatches += Math.max(0, Number(state.matches.length) || 0);
+      state.sessionStats.newLeads += Math.max(0, Number(state.runStats.newLeads) || 0);
+      state.sessionStats.repeatedLeads += Math.max(0, Number(state.runStats.repeatedLeads) || 0);
+      state.runStats.avgMs = state.sessionStats.runs > 0
+        ? Math.round(state.sessionStats.totalMs / state.sessionStats.runs)
+        : 0;
+      state.runStats.rate = state.sessionStats.totalScanned > 0
+        ? Math.round((state.sessionStats.totalMatches / state.sessionStats.totalScanned) * 100)
+        : 0;
+      refs.searchButton.disabled = false;
+      refs.highlightButton.disabled = true;
+      refs.searchButton.textContent = getUiLabels().searchIdle;
+      syncPageContextUi();
+      renderResults();
+    }
+  }
+
+  function extractIdentifierFromHref(rawHref) {
+    if (!rawHref || typeof rawHref !== "string") {
+      return "";
+    }
+
+    try {
+      const parsed = new URL(rawHref, window.location.origin);
+      const match = parsed.pathname.match(/^\/in\/([^/]+)/i);
+      return normalizeIdentifier(match ? match[1] : "");
+    } catch (_) {
+      const fallback = rawHref.match(/\/in\/([^/?#]+)/i);
+      return normalizeIdentifier(fallback ? fallback[1] : "");
+    }
+  }
+
+  function getCandidateCards() {
+    const links = [...document.querySelectorAll('a[href*="/in/"]')];
+    const seenCards = new WeakSet();
+    return links
+      .map((anchor) => {
+        if (anchor.closest("#lns-overlay")) {
+          return null;
+        }
+        const identifier = extractIdentifierFromHref(anchor.getAttribute("href"));
+        if (!identifier) {
+          return null;
+        }
+        const card = anchor.closest(
+          [
+            "li.discover-person-card",
+            "div.discover-person-card",
+            "li.reusable-search__result-container",
+            "div.entity-result",
+            "li.mn-person-card",
+            "div.mn-pymk-list__card-container",
+            "div.scaffold-layout__list-item",
+          ].join(",")
+        );
+        if (!card || card.closest("#lns-overlay")) {
+          return null;
+        }
+        if (seenCards.has(card)) {
+          return null;
+        }
+        seenCards.add(card);
+        return { card, identifier };
+      })
+      .filter(Boolean);
+  }
+
+  function applyHighlightToCard(card, affinity) {
+    if (state.scannerOnlyMode) {
+      return;
+    }
+    const rect = card.getBoundingClientRect();
+    if (rect.width < 24 || rect.height < 24) {
+      return;
+    }
+    const layer = getHighlightLayer();
+    if (!layer) {
+      return;
+    }
+
+    const node = document.createElement("div");
+    node.className = "lns-floating-highlight";
+    node.style.left = `${Math.max(0, rect.left)}px`;
+    node.style.top = `${Math.max(0, rect.top)}px`;
+    node.style.width = `${rect.width}px`;
+    node.style.height = `${rect.height}px`;
+
+    const badge = document.createElement("span");
+    badge.className = "lns-floating-badge";
+    badge.textContent = `ALINHADO ${affinity}%`;
+    node.appendChild(badge);
+    layer.appendChild(node);
+  }
+
+  function clearNativeHighlights() {
+    if (state.highlightLayer) {
+      state.highlightLayer.remove();
+      state.highlightLayer = null;
+    }
+  }
+
+  function getHighlightLayer() {
+    if (state.scannerOnlyMode) {
+      return null;
+    }
+    if (state.highlightLayer && refs.overlay && refs.overlay.contains(state.highlightLayer)) {
+      return state.highlightLayer;
+    }
+    if (!refs.overlay) {
+      return null;
+    }
+    const layer = document.createElement("div");
+    layer.id = "lns-highlight-layer";
+    layer.className = "lns-highlight-layer";
+    refs.overlay.appendChild(layer);
+    state.highlightLayer = layer;
+    return layer;
+  }
+
+  function highlightNativeMatches() {
+    if (state.scannerOnlyMode) {
+      return 0;
+    }
+    clearNativeHighlights();
+
+    if (state.matches.length === 0) {
+      state.highlightedCount = 0;
+      return 0;
+    }
+
+    let count = 0;
+    const cards = getCandidateCards();
+    for (const entry of cards) {
+      const normalizedEntryId = normalizeIdentifier(entry.identifier);
+      const match = state.matches.find((item) => (
+        normalizeIdentifier(item.publicIdentifier) === normalizedEntryId
+        || normalizeIdentifier(item.sourceIdentifier) === normalizedEntryId
+      ));
+      if (!match || match.affinity <= 0) {
+        continue;
+      }
+      applyHighlightToCard(entry.card, match.affinity);
+      count += 1;
+    }
+    state.highlightedCount = count;
+    return count;
+  }
+
+  function startHunterObserver() {
+    // Scanner-only: highlight automatico desativado.
+  }
+
+  function stopHunterObserver() {
+    if (state.hunterObserver) {
+      state.hunterObserver.disconnect();
+      state.hunterObserver = null;
+    }
+    if (state.hunterScrollHandler) {
+      window.removeEventListener("scroll", state.hunterScrollHandler);
+      window.removeEventListener("resize", state.hunterScrollHandler);
+      state.hunterScrollHandler = null;
+    }
+    clearNativeHighlights();
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+
+  function isLikelyLocationLine(value) {
+    const normalized = normalizeForMatch(value);
+    if (!normalized) {
+      return false;
+    }
+    if (/(brasil|brazil|estado|state|cidade|city|remote|remoto)/.test(normalized)) {
+      return true;
+    }
+    if (/,\s*[a-z]{2,}(\s*,\s*[a-z]{2,})?$/.test(normalized)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isLikelyDegreeLine(value) {
+    const normalized = normalizeForMatch(value);
+    if (!normalized) {
+      return false;
+    }
+    return /(^|\s)(1|2|3)(?:st|nd|rd|º|o)(\s|$)|\u2022\s*(1|2|3)(?:st|nd|rd|º|o)/.test(normalized);
+  }
+
+  function isLikelyHeadlineCandidate(value, nameText = "") {
+    const text = normalizeText(value);
+    const normalized = normalizeForMatch(text);
+    const normalizedName = normalizeForMatch(nameText);
+    if (!text || text.length < 8 || text.length > 200) {
+      return false;
+    }
+    if (!/[a-z]/i.test(text)) {
+      return false;
+    }
+    if (normalizedName && normalized === normalizedName) {
+      return false;
+    }
+    if (isLikelyLocationLine(text) || isLikelyDegreeLine(text)) {
+      return false;
+    }
+    if (/conex(ao|oes).*(comum|common)|seguidores|followers|connect|conectar|mensagem|message/.test(normalized)) {
+      return false;
+    }
+    return true;
+  }
+
+  function extractHeadlineFromCard(card, anchor) {
+    const selectors = [
+      ".mn-connection-card__occupation",
+      ".entity-result__primary-subtitle",
+      ".entity-result__secondary-subtitle",
+      ".t-14.t-black--light.t-normal",
+      ".t-14.t-normal",
+      ".entity-result__summary",
+      ".discover-person-card__occupation",
+      ".artdeco-entity-lockup__subtitle",
+      '[data-view-name*="headline"]',
+    ];
+
+    for (const selector of selectors) {
+      const element = card.querySelector(selector);
+      const value = normalizeText(element?.textContent || "");
+      if (value) {
+        return value;
+      }
+    }
+
+    // New LinkedIn search lockup layout:
+    // title row <p><a data-view-name="search-result-lockup-title">Name</a> ... </p>
+    // next sibling block usually contains headline in <div><p>...</p></div>.
+    const lockupAnchor = card.querySelector('a[data-view-name="search-result-lockup-title"][href*="/in/"]')
+      || anchor?.closest('a[data-view-name="search-result-lockup-title"]')
+      || anchor;
+    const titleRow = lockupAnchor?.closest("p");
+    const nameText = normalizeText(lockupAnchor?.textContent || "");
+    if (titleRow?.parentElement) {
+      const siblingBlocks = [];
+      let cursor = titleRow.nextElementSibling;
+      let hops = 0;
+      while (cursor && hops < 4) {
+        siblingBlocks.push(cursor);
+        cursor = cursor.nextElementSibling;
+        hops += 1;
+      }
+      for (const block of siblingBlocks) {
+        const candidateTexts = [normalizeText(block.textContent || "")]
+          .concat([...block.querySelectorAll("p, span, div")].map((el) => normalizeText(el.textContent || "")))
+          .filter(Boolean);
+        const candidate = candidateTexts.find((text) => isLikelyHeadlineCandidate(text, nameText));
+        if (candidate) {
+          return candidate;
+        }
+      }
+    }
+
+    const lockupRoot = lockupAnchor?.closest("div");
+    if (lockupRoot) {
+      const paragraphs = [...lockupRoot.querySelectorAll("div p")]
+        .map((el) => normalizeText(el.textContent || ""))
+        .filter(Boolean);
+      const candidate = paragraphs.find((text) => {
+        return isLikelyHeadlineCandidate(text, nameText);
+      });
+      if (candidate) {
+        return candidate;
+      }
+    }
+
+    // Extra fallback for obfuscated list layouts:
+    // inspect a few ancestors around the main profile anchor and pick the first
+    // text line that looks like a role/headline (and not location/meta).
+    if (anchor) {
+      let node = anchor.parentElement;
+      let hops = 0;
+      const seen = new Set();
+      while (node && hops < 7) {
+        const snippets = [...node.querySelectorAll("p, span, div")]
+          .map((el) => normalizeText(el.textContent || ""))
+          .filter(Boolean)
+          .filter((text) => text.length >= 8 && text.length <= 180)
+          .filter((text) => !seen.has(text));
+        snippets.forEach((text) => seen.add(text));
+
+        const candidate = snippets.find((text) => {
+          if (!isLikelyHeadlineCandidate(text, normalizeText(anchor?.textContent || ""))) {
+            return false;
+          }
+          const normalized = normalizeForMatch(text);
+          if (/conex(ao|oes).*(comum|common)|seguidores|followers|connect|conectar|mensagem|message/.test(normalized)) {
+            return false;
+          }
+          return /\||analyst|engineer|recruit|manager|developer|specialist|coorden|talent|hr|acquisition|security|designer|product|sales|marketing/i.test(normalized);
+        });
+        if (candidate) {
+          return candidate;
+        }
+
+        node = node.parentElement;
+        hops += 1;
+      }
+    }
+
+    const rawText = normalizeText(card?.textContent || "");
+    const cleaned = rawText
+      .split("\n")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .filter((part) => !/^(o status.*disponivel|connect|conectar|mensagem|message)$/i.test(normalizeForMatch(part)))
+      .filter((part) => !isLikelyDegreeLine(part))
+      .slice(1, 3)
+      .join(" | ");
+    const fallback = normalizeText(cleaned);
+    return fallback || "Sem headline";
+  }
+
+  function extractHeadlineFromCardText(card, name) {
+    const rawText = normalizeText(card?.textContent || "");
+    if (!rawText) {
+      return "";
+    }
+
+    const normalizedName = normalizeForMatch(name);
+    const lines = rawText
+      .split("\n")
+      .map((part) => normalizeText(part))
+      .filter(Boolean)
+      .filter((part) => {
+        const normalized = normalizeForMatch(part);
+        if (!normalized) {
+          return false;
+        }
+        if (normalizedName && normalized === normalizedName) {
+          return false;
+        }
+        if (/^(conectar|connect|mensagem|message|seguir|follow)$/.test(normalized)) {
+          return false;
+        }
+        if (/conex(ao|oes).*(comum|common)|followers|seguidores/.test(normalized)) {
+          return false;
+        }
+        if (isLikelyLocationLine(part)) {
+          return false;
+        }
+        if (isLikelyDegreeLine(part)) {
+          return false;
+        }
+        return true;
+      });
+
+    const candidate = lines.find((line) => {
+      const normalized = normalizeForMatch(line);
+      if (line.length < 8 || line.length > 180) {
+        return false;
+      }
+      if (!/[a-z]/i.test(line)) {
+        return false;
+      }
+      return /\||analyst|engineer|recruit|manager|developer|specialist|coorden|talent|hr|acquisition/i.test(normalized);
+    });
+
+    return normalizeText(candidate || "");
+  }
+
+  function isLikelyPersonName(value) {
+    const text = normalizeText(value);
+    const normalized = normalizeForMatch(text);
+    if (!text || text.length < 3 || text.length > 80) {
+      return false;
+    }
+    if (text.includes("|")) {
+      return false;
+    }
+    if (
+      /status|off-?line|on-?line|disponivel|disponivel|mensagem|message|conectar|connect|seguir|seguindo|follow|invite|convite/.test(normalized)
+    ) {
+      return false;
+    }
+    const words = text.split(/\s+/).filter(Boolean);
+    if (words.length < 1 || words.length > 5) {
+      return false;
+    }
+    // Accept names written in non-Latin scripts too.
+    return /[\p{L}]/u.test(text);
+  }
+
+  function extractNameFromAriaLabel(value) {
+    const ariaLabel = normalizeText(value || "");
+    if (!ariaLabel) {
+      return "";
+    }
+    const patterns = [
+      /(?:view|see|open|abrir|ver|veja)\s+(.+?)(?:'s|’s)?\s+(?:profile|perfil)/i,
+      /^(.+?)(?:'s|’s)?\s+(?:profile|perfil)/i,
+    ];
+    for (const pattern of patterns) {
+      const match = ariaLabel.match(pattern);
+      const candidate = normalizeText(match?.[1] || "");
+      if (isLikelyPersonName(candidate)) {
+        return candidate;
+      }
+    }
+    return "";
+  }
+
+  function getBestProfileAnchor(card, fallbackAnchor) {
+    const candidates = [...card.querySelectorAll('a[href*="/in/"]')];
+    if (fallbackAnchor && !candidates.includes(fallbackAnchor)) {
+      candidates.push(fallbackAnchor);
+    }
+    if (candidates.length === 0) {
+      return fallbackAnchor;
+    }
+
+    const scored = candidates
+      .map((anchor) => {
+        const href = String(anchor.getAttribute("href") || anchor.href || "");
+        const text = normalizeText(anchor.textContent || "");
+        const ariaLabel = normalizeText(anchor.getAttribute("aria-label") || "");
+        let score = 0;
+        if (href.includes("/in/")) {
+          score += 4;
+        }
+        if (!href.includes("?")) {
+          score += 2;
+        }
+        if (isLikelyPersonName(text)) {
+          score += 5;
+        }
+        if (/profile|perfil/i.test(ariaLabel)) {
+          score += 3;
+        }
+        if (anchor.querySelector("img")) {
+          score += 1;
+        }
+        return { anchor, score };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    return scored[0]?.anchor || fallbackAnchor;
+  }
+
+  function getBestProfileUrlFromCard(card, fallbackAnchor) {
+    const candidates = [...card.querySelectorAll('a[href*="/in/"]')];
+    if (fallbackAnchor && !candidates.includes(fallbackAnchor)) {
+      candidates.push(fallbackAnchor);
+    }
+    if (candidates.length === 0) {
+      return "";
+    }
+
+    let bestUrl = "";
+    let bestScore = -1;
+    candidates.forEach((anchor) => {
+      const href = anchor.getAttribute("href") || anchor.href || "";
+      const direct = getDirectLinkedinProfileUrl(href);
+      if (!direct) {
+        return;
+      }
+
+      let score = 1;
+      try {
+        const parsed = new URL(direct);
+        const slug = normalizePublicIdentifier((parsed.pathname.match(/^\/in\/([^/]+)/i) || [])[1] || "");
+        const hasQuery = Boolean(parsed.search);
+        if (!hasQuery) {
+          score += 2;
+        }
+        if (isLikelyPublicIdentifier(slug)) {
+          score += 8;
+        }
+        if (isOpaquePublicIdentifier(slug)) {
+          score -= 6;
+        }
+      } catch (_) {
+        // keep base score
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = direct;
+      }
+    });
+
+    return bestUrl;
+  }
+
+  function extractNameFromCard(card, anchor, identifier) {
+    const selectors = [
+      ".mn-connection-card__name",
+      "a[href*='/in/'] .entity-result__title-text span[aria-hidden='true']",
+      "a[href*='/in/'] span[aria-hidden='true']",
+      ".discover-person-card__name",
+    ];
+
+    const strictCandidates = [
+      normalizeText(anchor?.querySelector("span[aria-hidden='true']")?.textContent || ""),
+      normalizeText(anchor?.textContent || ""),
+      extractNameFromAriaLabel(anchor?.getAttribute("aria-label") || ""),
+    ];
+    for (const candidate of strictCandidates) {
+      if (isLikelyPersonName(candidate)) {
+        return candidate;
+      }
+    }
+
+    for (const selector of selectors) {
+      const element = card.querySelector(selector);
+      const value = normalizeText(element?.textContent || "");
+      if (isLikelyPersonName(value)) {
+        return value;
+      }
+    }
+
+    return identifier;
+  }
+
+  function extractAvatarFromCard(card, anchor) {
+    const selectors = [
+      ".mn-connection-card__picture img",
+      ".presence-entity__image",
+      ".ivm-view-attr__img--centered",
+      "img.EntityPhoto-circle-3",
+      "img.EntityPhoto-circle-4",
+      "img",
+    ];
+
+    for (const selector of selectors) {
+      const image = card.querySelector(selector) || anchor?.querySelector("img");
+      const src = normalizeText(image?.getAttribute("src") || image?.src || "");
+      if (!src) {
+        continue;
+      }
+      if (src.startsWith("data:")) {
+        continue;
+      }
+      return src;
+    }
+
+    return "";
+  }
+
+  function getInitials(name) {
+    const text = normalizeText(name);
+    if (!text) {
+      return "NA";
+    }
+    const parts = text.split(/\s+/).filter(Boolean);
+    const first = parts[0]?.[0] || "";
+    const second = parts[1]?.[0] || "";
+    const out = `${first}${second || ""}`.toUpperCase();
+    return out || "NA";
+  }
+
+  function countDomProfileIdentifiers() {
+    const ids = new Set();
+    const anchors = document.querySelectorAll('a[href*="/in/"]');
+    anchors.forEach((anchor) => {
+      if (anchor.closest("#lns-overlay")) {
+        return;
+      }
+      const id = extractIdentifierFromHref(anchor.getAttribute("href") || anchor.href || "");
+      if (id) {
+        ids.add(id);
+      }
+    });
+    return ids.size;
+  }
+
+  function getBestScrollContainer() {
+    const selectorCandidates = [
+      "main",
+      ".scaffold-layout__main",
+      ".scaffold-finite-scroll",
+      ".scaffold-finite-scroll__content",
+      ".application-outlet",
+      "body",
+      "html",
+    ];
+
+    const seen = new Set();
+    const candidates = [];
+    selectorCandidates.forEach((selector) => {
+      document.querySelectorAll(selector).forEach((node) => {
+        if (!(node instanceof HTMLElement)) {
+          return;
+        }
+        if (seen.has(node)) {
+          return;
+        }
+        seen.add(node);
+        candidates.push(node);
+      });
+    });
+
+    let bestNode = null;
+    let bestScore = -1;
+    candidates.forEach((node) => {
+      const scrollable = node.scrollHeight - node.clientHeight;
+      if (scrollable < 120) {
+        return;
+      }
+      const links = node.querySelectorAll('a[href*="/in/"]').length;
+      const area = node.clientWidth * node.clientHeight;
+      const score = (links * 20) + Math.min(scrollable, 8000) + Math.min(area / 5000, 500);
+      if (score > bestScore) {
+        bestScore = score;
+        bestNode = node;
+      }
+    });
+
+    return bestNode || document.scrollingElement || document.documentElement;
+  }
+
+  async function scrollOneStep(container) {
+    const target = container || document.scrollingElement || document.documentElement;
+    const usingWindow = target === document.documentElement || target === document.body || target === document.scrollingElement;
+    const currentTop = usingWindow ? window.scrollY : target.scrollTop;
+    const clientHeight = usingWindow ? window.innerHeight : target.clientHeight;
+    const scrollHeight = usingWindow
+      ? Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)
+      : target.scrollHeight;
+
+    if (scrollHeight - (currentTop + clientHeight) <= 24) {
+      return false;
+    }
+
+    const step = Math.max(260, Math.floor(clientHeight * 0.82));
+    const nextTop = Math.min(currentTop + step, Math.max(0, scrollHeight - clientHeight));
+    if (nextTop <= currentTop + 2) {
+      return false;
+    }
+
+    if (usingWindow) {
+      window.scrollTo({ top: nextTop, behavior: "auto" });
+    } else {
+      target.scrollTo({ top: nextTop, behavior: "auto" });
+    }
+
+    const jitter = 620 + Math.floor(Math.random() * 380);
+    await sleep(jitter);
+    return true;
+  }
+
+  function formatIdentifierAsName(identifier) {
+    const raw = normalizeIdentifier(identifier);
+    if (!raw) {
+      return "";
+    }
+    const tokens = raw
+      .split(/[-_.]+/g)
+      .map((part) => part.trim())
+      .filter((part) => /[a-z]/i.test(part) && part.length >= 2 && !/^\d+$/.test(part))
+      .slice(0, 4);
+    if (tokens.length === 0) {
+      return "";
+    }
+    return tokens
+      .map((token) => token.charAt(0).toUpperCase() + token.slice(1))
+      .join(" ");
+  }
+
+  function resolveSafeDisplayName(name, publicIdentifier, sourceIdentifier) {
+    const candidate = normalizeText(name);
+    if (isLikelyPersonName(candidate)) {
+      return candidate;
+    }
+
+    const fromPublicId = formatIdentifierAsName(publicIdentifier);
+    if (isLikelyPersonName(fromPublicId)) {
+      return fromPublicId;
+    }
+
+    const fromSourceId = formatIdentifierAsName(sourceIdentifier);
+    if (isLikelyPersonName(fromSourceId)) {
+      return fromSourceId;
+    }
+
+    return "Perfil do LinkedIn";
+  }
+
+  function collectProfilesFromDom() {
+    return collectProfilesFromRoot(document, { excludeOverlay: true, source: "Rede" });
+  }
+
+  async function runDomScanner() {
+    const maxScrollPasses = 34;
+    const maxNoGrowthPasses = 8;
+    const scrollContainer = getBestScrollContainer();
+    let totalProfiles = 0;
+    let prevMatches = 0;
+    let prevDomIds = 0;
+    let noGrowth = 0;
+    let bottomRetries = 0;
+
+    for (let i = 0; i < maxScrollPasses; i += 1) {
+      const rows = collectProfilesFromDom();
+      totalProfiles += rows.length;
+      rows.forEach(upsertMatchRow);
+      state.matches = [...state.matchIndex.values()];
+      state.scanned = Math.max(state.scanned, state.matches.length);
+      renderResults();
+      updateProgress(i + 1, maxScrollPasses, t("Fallback DOM", "DOM fallback"));
+
+      const domIds = countDomProfileIdentifiers();
+      const hasGrowth = state.matches.length > prevMatches || domIds > prevDomIds;
+      prevMatches = state.matches.length;
+      prevDomIds = domIds;
+      noGrowth = hasGrowth ? 0 : (noGrowth + 1);
+
+      updateStatus(
+        `${t("Fallback DOM", "DOM fallback")}: ${t("passe", "pass")} ${i + 1}/${maxScrollPasses}. `
+        + `${t("Perfis DOM", "DOM profiles")} ${domIds}. Matches ${state.matches.length}.`
+      );
+
+      const moved = await scrollOneStep(scrollContainer);
+      if (!moved) {
+        if (bottomRetries < 2) {
+          bottomRetries += 1;
+          await sleep(1200 + Math.floor(Math.random() * 600));
+          continue;
+        }
+        if (noGrowth >= maxNoGrowthPasses) {
+          break;
+        }
+        // Last recovery attempt: tiny upward nudge then continue.
+        try {
+          if (scrollContainer instanceof HTMLElement) {
+            scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop - 180);
+          } else {
+            window.scrollBy({ top: -180, behavior: "auto" });
+          }
+        } catch (_) {
+          // ignore recovery failures
+        }
+        await sleep(500);
+        continue;
+      }
+      bottomRetries = 0;
+
+      if (noGrowth >= maxNoGrowthPasses) {
+        break;
+      }
+    }
+
+    if (state.matches.length === 0 && totalProfiles > 0) {
+      updateStatus(`${t("Fallback DOM executado", "DOM fallback executed")}. ${totalProfiles} ${t("perfis lidos", "profiles read")}, 0 matches ${t("para", "for")} "${state.targetArea}".`);
+    }
+  }
+
+  function renderResults() {
+    const sorted = getSortedMatches(getFilteredMatches());
+    updateSummary();
+
+    if (sorted.length === 0) {
+      refs.list.innerHTML = `
+        <div class="lns-empty" role="status" aria-live="polite">
+          <svg class="lns-empty-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="M21 21l-4.3-4.3"></path>
+            <path d="M8.5 11h5"></path>
+          </svg>
+          <div class="lns-empty-title">${t("Sem resultados no momento", "No results right now")}</div>
+          <div class="lns-empty-subtitle">${t("Tente outro termo ou ajuste a página de origem.", "Try another term or adjust the source page.")}</div>
+        </div>
+      `;
+      return;
+    }
+
+    refs.list.innerHTML = sorted.map((row) => {
+      const profilePath = getSafeProfilePath(row);
+      const displayName = getDisplayNameForRow(row);
+      const identifierLabel = row.publicIdentifier || row.sourceIdentifier || "perfil-via-busca";
+      const sourceLabel = row.source || t("Rede", "Network");
+      const degreeLabel = normalizeText(row.degree || "");
+      const meta = getMetaForRow(row);
+      const statusLabel = getStatusLabel(meta.status);
+      const noteLabel = meta.note ? t("Editar nota", "Edit note") : t("Nota", "Note");
+      return `
+        <article class="lns-row">
+          <div class="lns-row-top">
+            <div class="lns-avatar-wrap">
+              ${row.avatarUrl
+                ? `<img class="lns-avatar" src="${escapeHtml(row.avatarUrl)}" alt="${escapeHtml(displayName)}" loading="lazy" />`
+                : `<div class="lns-avatar-fallback">${escapeHtml(getInitials(displayName))}</div>`}
+            </div>
+            <div class="lns-main">
+              <a class="lns-name" href="${profilePath}" target="_blank" rel="noopener noreferrer">${escapeHtml(displayName)}</a>
+              <div class="lns-headline">${escapeHtml(row.headline)}</div>
+            </div>
+            <div class="lns-score ${scoreClass(row.affinity)}">${t("Afinidade", "Affinity")} ${row.affinity}%</div>
+          </div>
+          <div class="lns-row-bottom">
+            <div class="lns-identifier">
+              ${escapeHtml(identifierLabel)}
+              <span class="lns-source-pill">${escapeHtml(sourceLabel)}</span>
+              ${degreeLabel ? `<span class="lns-source-pill">${escapeHtml(degreeLabel)}</span>` : ""}
+              <span class="lns-status-pill" data-status="${escapeHtml(meta.status)}">${escapeHtml(statusLabel)}</span>
+            </div>
+            <div class="lns-actions">
+              <a class="lns-btn lns-btn-row" href="${profilePath}" target="_blank" rel="noopener noreferrer"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14L21 3"/><path d="M21 3h-7"/><path d="M21 3v7"/><path d="M14 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg><span>${t("Perfil", "Profile")}</span></a>
+              <button class="lns-btn lns-btn-row" type="button" data-cycle-status="${escapeHtml(meta.key)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.5-6.4"/><path d="M21 4v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.4"/><path d="M3 20v-5h5"/></svg><span>${t("Status", "Status")}</span></button>
+              <button class="lns-btn lns-btn-row" type="button" data-edit-note="${escapeHtml(meta.key)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>${noteLabel}</span></button>
+              <button class="lns-btn lns-btn-row" type="button" data-copy-link="${escapeHtml(profilePath)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>${t("Copiar", "Copy")}</span></button>
+            </div>
+          </div>
+          ${meta.note ? `<div class="lns-note">${escapeHtml(meta.note)}</div>` : ""}
+        </article>
+      `;
+    }).join("");
+
+    enrichVisibleNamesIfNeeded(sorted).catch(() => {});
+  }
+
+  function createOverlay() {
+    const overlayLangAtCreate = isEnglishUi() ? "en" : "pt";
+    const overlay = document.createElement("div");
+    overlay.id = "lns-overlay";
+    overlay.innerHTML = `
+      <div class="lns-modal" role="dialog" aria-modal="true" aria-label="${t("LinkedIn Networking Search", "LinkedIn Networking Search")}">
+        <header class="lns-header">
+          <div>
+            <h1 class="lns-title">${t("LinkedIn Networking Search", "LinkedIn Networking Search")}</h1>
+            <p class="lns-subtitle">${t("Scanner de conexões por palavra-chave na headline.", "Keyword headline networking scanner.")} <span class="lns-version-badge">Versão ${APP_VERSION}</span></p>
+            <p class="lns-dev-credit">${t("Desenvolvido por perciocastelo", "Developed by perciocastelo")}</p>
+            <div class="lns-dev-links">
+              <a class="lns-dev-link" href="${PROJECT_LINKS.site}" target="_blank" rel="noopener noreferrer"><svg class="lns-link-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a15 15 0 0 1 0 18"/><path d="M12 3a15 15 0 0 0 0 18"/></svg><span>${t("Site", "Website")}</span></a>
+              <a class="lns-dev-link" href="${PROJECT_LINKS.github}" target="_blank" rel="noopener noreferrer"><svg class="lns-link-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19c-4 1.2-4-2-6-2"/><path d="M15 21v-3.1a2.7 2.7 0 0 0-.8-2.1c2.6-.3 5.3-1.3 5.3-5.9A4.6 4.6 0 0 0 18 6.7A4.3 4.3 0 0 0 17.9 4s-1-.3-3.3 1.3a11.4 11.4 0 0 0-6 0C6.3 3.7 5.3 4 5.3 4A4.3 4.3 0 0 0 5.2 6.7a4.6 4.6 0 0 0-1.2 3.2c0 4.6 2.7 5.6 5.3 5.9a2.7 2.7 0 0 0-.8 2.1V21"/></svg><span>${t("GitHub", "GitHub")}</span></a>
+              <a class="lns-dev-link lns-dev-link-support" href="${PROJECT_LINKS.support}" target="_blank" rel="noopener noreferrer"><svg class="lns-link-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-4.4-9.5-8.2A5.6 5.6 0 0 1 12 6a5.6 5.6 0 0 1 9.5 6.8C19 16.6 12 21 12 21z"/></svg><span>${t("Colaborar", "Donate")}</span></a>
+            </div>
+          </div>
+          <button id="lns-close-btn" class="lns-close" type="button" aria-label="${t("Fechar", "Close")}">&times;</button>
+        </header>
+
+        <section class="lns-toolbar">
+          <div class="lns-mode-nav">
+            <button id="lns-go-network" class="lns-btn" type="button">${t("Ir para Rede", "Go to Network")}</button>
+            <button id="lns-go-market" class="lns-btn" type="button">${t("Ir para Mercado", "Go to Market")}</button>
+            <div class="lns-status-wrap lns-status-inline">
+              <span id="lns-mode" class="lns-mode-pill"></span>
+              <div id="lns-status" class="lns-status"></div>
+            </div>
+            <label class="lns-lang-switch" for="lns-lang-select">
+              <span>${t("Idioma", "Language")}</span>
+              <select id="lns-lang-select" class="lns-lang-select">
+                <option value="pt">PT</option>
+                <option value="en">EN</option>
+              </select>
+            </label>
+          </div>
+          <div class="lns-search-container">
+            <input type="text" id="lns-area-input" placeholder="${t("Ex: Recrutador, TI, Vendas...", "Ex: Recruiter, IT, Sales...")}" />
+            <button id="lns-search-btn" class="lns-btn lns-btn-primary" type="button">${t("Buscar Network", "Search Network")}</button>
+            <details class="lns-quick-actions">
+              <summary class="lns-btn">${t("Ações rápidas", "Quick actions")}</summary>
+              <div class="lns-quick-panel">
+                <button id="lns-export-csv" class="lns-btn" type="button">${t("Exportar CSV", "Export CSV")}</button>
+                <button id="lns-export-json" class="lns-btn" type="button">${t("Exportar JSON", "Export JSON")}</button>
+                <button id="lns-copy-visible" class="lns-btn" type="button">${t("Copiar links visíveis", "Copy visible links")}</button>
+                <button id="lns-clear-notes-visible" class="lns-btn" type="button">${t("Limpar notas visíveis", "Clear visible notes")}</button>
+                <button id="lns-reset-status-visible" class="lns-btn" type="button">${t("Resetar status visíveis", "Reset visible statuses")}</button>
+              </div>
+            </details>
+            <button id="lns-highlight-btn" class="lns-btn" type="button" disabled>${t("Destaque off", "Highlight off")}</button>
+          </div>
+        </section>
+
+        <section class="lns-summary">
+          <div class="lns-summary-grid">
+            <div class="lns-kpi"><span>${t("Matches", "Matches")}</span><strong id="lns-kpi-matches">0</strong></div>
+            <div class="lns-kpi"><span>${t("Escaneados", "Scanned")}</span><strong id="lns-kpi-scanned">0</strong></div>
+            <div class="lns-kpi"><span>${t("Taxa", "Rate")}</span><strong id="lns-kpi-rate">0%</strong></div>
+            <div class="lns-kpi"><span>${t("Tempo", "Time")}</span><strong id="lns-kpi-time">0s</strong></div>
+            <div class="lns-kpi"><span>${t("Visíveis", "Visible")}</span><strong id="lns-kpi-filtered">0</strong></div>
+          </div>
+          <div class="lns-session-grid">
+            <div class="lns-kpi"><span>${t("Novos leads", "New leads")}</span><strong id="lns-kpi-session-new">0</strong></div>
+            <div class="lns-kpi"><span>${t("Repetidos", "Repeated")}</span><strong id="lns-kpi-session-repeated">0</strong></div>
+            <div class="lns-kpi"><span>${t("Tempo médio", "Avg time")}</span><strong id="lns-kpi-session-avg">0s</strong></div>
+            <div class="lns-kpi"><span>${t("Taxa de match", "Match rate")}</span><strong id="lns-kpi-session-rate">0%</strong></div>
+          </div>
+          <div class="lns-progress-meta">
+            <span id="lns-progress-text">${t("Páginas lidas", "Pages read")}: 0 | ${t("Perfis processados", "Profiles processed")}: 0</span>
+          </div>
+          <div class="lns-progress-track" aria-hidden="true">
+            <div id="lns-progress-fill" class="lns-progress-fill"></div>
+          </div>
+          <div class="lns-tabs">
+            <div class="lns-tabs-filters">
+              <button class="lns-tab is-active" type="button" data-filter="all">${t("Todos", "All")}</button>
+              <button class="lns-tab" type="button" data-filter="high">${t("Alta (90+)", "High (90+)")}</button>
+              <button class="lns-tab" type="button" data-filter="medium">${t("Média (60-89)", "Medium (60-89)")}</button>
+            </div>
+            <div class="lns-sort">
+              <button id="lns-sort-affinity" class="lns-tab lns-tab-sort is-active" type="button">${t("Afinidade", "Affinity")} ↓</button>
+              <button id="lns-sort-name" class="lns-tab lns-tab-sort" type="button">${t("Nome", "Name")}</button>
+            </div>
+          </div>
+          <details class="lns-action-queue">
+            <summary class="lns-action-title">${t("Ação hoje", "Today action")} <span id="lns-action-queue-count">0</span></summary>
+            <div id="lns-action-queue-list" class="lns-action-list"></div>
+          </details>
+        </section>
+
+        <section id="lns-list" class="lns-list"></section>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+    lockPageScroll();
+
+    refs.overlay = overlay;
+    refs.areaInput = overlay.querySelector("#lns-area-input");
+    refs.searchButton = overlay.querySelector("#lns-search-btn");
+    refs.goNetworkButton = overlay.querySelector("#lns-go-network");
+    refs.goMarketButton = overlay.querySelector("#lns-go-market");
+    refs.langSelect = overlay.querySelector("#lns-lang-select");
+    refs.highlightButton = overlay.querySelector("#lns-highlight-btn");
+    refs.closeButton = overlay.querySelector("#lns-close-btn");
+    refs.mode = overlay.querySelector("#lns-mode");
+    refs.status = overlay.querySelector("#lns-status");
+    refs.list = overlay.querySelector("#lns-list");
+    refs.summaryMatches = overlay.querySelector("#lns-kpi-matches");
+    refs.summaryScanned = overlay.querySelector("#lns-kpi-scanned");
+    refs.summaryRate = overlay.querySelector("#lns-kpi-rate");
+    refs.summaryTime = overlay.querySelector("#lns-kpi-time");
+    refs.summaryFiltered = overlay.querySelector("#lns-kpi-filtered");
+    refs.sessionNew = overlay.querySelector("#lns-kpi-session-new");
+    refs.sessionRepeated = overlay.querySelector("#lns-kpi-session-repeated");
+    refs.sessionAvg = overlay.querySelector("#lns-kpi-session-avg");
+    refs.sessionRate = overlay.querySelector("#lns-kpi-session-rate");
+    refs.progressText = overlay.querySelector("#lns-progress-text");
+    refs.progressFill = overlay.querySelector("#lns-progress-fill");
+    refs.actionQueueCount = overlay.querySelector("#lns-action-queue-count");
+    refs.actionQueueList = overlay.querySelector("#lns-action-queue-list");
+    refs.tabs = [...overlay.querySelectorAll(".lns-tab")];
+    refs.sortAffinity = overlay.querySelector("#lns-sort-affinity");
+    refs.sortName = overlay.querySelector("#lns-sort-name");
+    refs.exportCsvButton = overlay.querySelector("#lns-export-csv");
+    refs.exportJsonButton = overlay.querySelector("#lns-export-json");
+    refs.copyVisibleButton = overlay.querySelector("#lns-copy-visible");
+    refs.clearVisibleNotesButton = overlay.querySelector("#lns-clear-notes-visible");
+    refs.resetVisibleStatusButton = overlay.querySelector("#lns-reset-status-visible");
+
+    refs.closeButton.addEventListener("click", closeOverlay);
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay) {
+        closeOverlay();
+      }
+    });
+
+    refs.searchButton.addEventListener("click", runScanner);
+    refs.highlightButton.addEventListener("click", () => {
+      updateStatus(t("Destaque no LinkedIn desativado em modo scanner-only para preservar estabilidade.", "LinkedIn highlight disabled in scanner-only mode to preserve stability."));
+    });
+    refs.areaInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        runScanner();
+      }
+    });
+    if (refs.goNetworkButton) {
+      refs.goNetworkButton.addEventListener("click", () => {
+        state.sourceMode = "network";
+        updateScanModeIndicator();
+        if (window.location.href !== TARGET_NETWORK_URL) {
+          window.location.href = TARGET_NETWORK_URL;
+        }
+      });
+    }
+    if (refs.goMarketButton) {
+      refs.goMarketButton.addEventListener("click", () => {
+        state.sourceMode = "market";
+        updateScanModeIndicator();
+        if (window.location.href !== TARGET_MARKET_URL) {
+          window.location.href = TARGET_MARKET_URL;
+        }
+      });
+    }
+    if (refs.langSelect) {
+      refs.langSelect.addEventListener("change", () => {
+        if (state.loading) {
+          refs.langSelect.value = isEnglishUi() ? "en" : "pt";
+          return;
+        }
+        state.lang = refs.langSelect.value === "en" ? "en" : "pt";
+        saveUiPrefs().finally(() => {
+          reopenOverlay();
+        });
+      });
+    }
+    refs.tabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        if (!tab.hasAttribute("data-filter")) {
+          return;
+        }
+        state.viewFilter = tab.getAttribute("data-filter") || "all";
+        renderResults();
+      });
+    });
+    refs.sortAffinity.addEventListener("click", () => {
+      if (state.sortBy === "affinity") {
+        state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
+      } else {
+        state.sortBy = "affinity";
+        state.sortDir = "desc";
+      }
+      renderResults();
+    });
+    refs.sortName.addEventListener("click", () => {
+      if (state.sortBy === "name") {
+        state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
+      } else {
+        state.sortBy = "name";
+        state.sortDir = "asc";
+      }
+      renderResults();
+    });
+    refs.exportCsvButton.addEventListener("click", () => {
+      exportVisibleCsv();
+      updateStatus(t("CSV exportado com sucesso.", "CSV exported successfully."));
+    });
+    refs.exportJsonButton.addEventListener("click", () => {
+      exportVisibleJson();
+      updateStatus(t("JSON exportado com sucesso.", "JSON exported successfully."));
+    });
+    refs.copyVisibleButton.addEventListener("click", async () => {
+      const links = getVisibleRows()
+        .map((row) => normalizeText(getSafeProfilePath(row)))
+        .filter((url) => isSafeLinkedInNavigableUrl(url))
+        .filter(Boolean);
+      if (links.length === 0) {
+        updateStatus(t("Nenhum link visível para copiar.", "No visible links to copy."));
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(links.join("\n"));
+        updateStatus(`${links.length} ${t("link(s) visíveis copiados.", "visible link(s) copied.")}`);
+      } catch (_) {
+        updateStatus(t("Não foi possível copiar os links visíveis.", "Could not copy visible links."));
+      }
+    });
+    refs.clearVisibleNotesButton.addEventListener("click", async () => {
+      let changed = 0;
+      getVisibleRows().forEach((row) => {
+        const key = buildProfileKey(row);
+        if (!key || !state.contactMeta[key]) {
+          return;
+        }
+        if (!state.contactMeta[key].note) {
+          return;
+        }
+        state.contactMeta[key].note = "";
+        changed += 1;
+      });
+      if (changed === 0) {
+        updateStatus(t("Nenhuma nota visível para limpar.", "No visible notes to clear."));
+        return;
+      }
+      await saveContactMeta();
+      renderResults();
+      updateStatus(`${t("Notas limpas", "Notes cleared")}: ${changed}.`);
+    });
+    refs.resetVisibleStatusButton.addEventListener("click", async () => {
+      let changed = 0;
+      getVisibleRows().forEach((row) => {
+        const key = buildProfileKey(row);
+        if (!key || !state.contactMeta[key]) {
+          return;
+        }
+        if (state.contactMeta[key].status === "novo") {
+          return;
+        }
+        state.contactMeta[key].status = "novo";
+        changed += 1;
+      });
+      if (changed === 0) {
+        updateStatus(t("Nenhum status visível para resetar.", "No visible statuses to reset."));
+        return;
+      }
+      await saveContactMeta();
+      renderResults();
+      updateStatus(`${t("Status resetados", "Statuses reset")}: ${changed}.`);
+    });
+    refs.list.addEventListener("click", async (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) {
+        return;
+      }
+
+      const statusButton = target.closest("[data-cycle-status]");
+      if (statusButton) {
+        const key = normalizeIdentifier(statusButton.getAttribute("data-cycle-status") || "");
+        if (!key) {
+          return;
+        }
+        const current = state.contactMeta[key] || {};
+        const nextStatus = getNextStatus(current.status || "novo");
+        state.contactMeta[key] = {
+          ...current,
+          status: nextStatus,
+          note: normalizeText(current.note || ""),
+        };
+        await saveContactMeta();
+        renderResults();
+        updateStatus(`${t("Status atualizado para", "Status updated to")}: ${getStatusLabel(nextStatus)}.`);
+        return;
+      }
+
+      const noteButton = target.closest("[data-edit-note]");
+      if (noteButton) {
+        const key = normalizeIdentifier(noteButton.getAttribute("data-edit-note") || "");
+        if (!key) {
+          return;
+        }
+        const current = state.contactMeta[key] || {};
+        const currentNote = normalizeText(current.note || "");
+        const entered = await openNoteDialog(currentNote);
+        if (entered === null) {
+          return;
+        }
+        state.contactMeta[key] = {
+          ...current,
+          status: CONTACT_STATUS_ORDER.includes(current.status) ? current.status : "novo",
+          note: normalizeText(entered),
+        };
+        await saveContactMeta();
+        renderResults();
+        updateStatus(t("Nota atualizada.", "Note updated."));
+        return;
+      }
+
+      const button = target.closest("[data-copy-link]");
+      if (!button) {
+        return;
+      }
+      const link = button.getAttribute("data-copy-link") || "";
+      if (!link) {
+        return;
+      }
+      if (!isSafeLinkedInNavigableUrl(link)) {
+        updateStatus(t("Link inválido bloqueado por segurança.", "Unsafe link blocked."));
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(link);
+        const copyButton = button instanceof HTMLElement ? button : null;
+        if (copyButton) {
+          const label = copyButton.querySelector("span");
+          if (label) {
+            const originalText = label.textContent || t("Copiar", "Copy");
+            label.textContent = t("Copiado!", "Copied!");
+            copyButton.classList.add("is-copied");
+            window.setTimeout(() => {
+              label.textContent = originalText;
+              copyButton.classList.remove("is-copied");
+            }, 1300);
+          }
+        }
+        updateStatus(t("Link copiado para a área de transferência.", "Link copied to clipboard."));
+      } catch (_) {
+        updateStatus(t("Não foi possível copiar o link.", "Could not copy the link."));
+      }
+    });
+    if (refs.actionQueueList) {
+      refs.actionQueueList.addEventListener("click", (event) => {
+        const target = event.target;
+        if (!(target instanceof Element)) {
+          return;
+        }
+        const actionButton = target.closest("[data-open-action]");
+        if (!actionButton) {
+          return;
+        }
+        const href = normalizeText(actionButton.getAttribute("data-open-action") || "");
+        if (!href) {
+          return;
+        }
+        if (!isSafeLinkedInNavigableUrl(href)) {
+          updateStatus(t("Link inválido bloqueado por segurança.", "Unsafe link blocked."));
+          return;
+        }
+        window.open(href, "_blank", "noopener,noreferrer");
+      });
+    }
+
+    refs.status.textContent = state.lastStatus;
+    updateScanModeIndicator();
+    updateProgress(0, 1, t("Aguardando execução...", "Waiting to run..."));
+    Promise.all([
+      loadContactMeta().catch(() => {
+        state.contactMeta = {};
+      }),
+      loadUiPrefs().catch(() => {}),
+    ]).finally(() => {
+        const effectiveLang = isEnglishUi() ? "en" : "pt";
+        if (effectiveLang !== overlayLangAtCreate) {
+          reopenOverlay();
+          return;
+        }
+        const pageKind = getCurrentPageKind();
+        state.sourceMode = pageKind === "market" ? "market" : "network";
+        updateScanModeIndicator();
+        if (refs.langSelect) {
+          refs.langSelect.value = isEnglishUi() ? "en" : "pt";
+        }
+        if (refs.areaInput && state.targetArea) {
+          refs.areaInput.value = state.targetArea;
+        }
+        syncPageContextUi();
+        updateSummary();
+        renderResults();
+        refs.areaInput.focus();
+      });
+  }
+
+  createOverlay();
+})();
