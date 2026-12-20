@@ -147,10 +147,10 @@ function waitForTargetPageLoad(tabId, timeoutMs = 20000) {
       if (updatedTabId !== tabId) {
         return;
       }
-      if (changeInfo.status !== "complete") {
-        return;
-      }
-      if (!isTargetLinkedInPage(tab?.url)) {
+      // Chegou na página alvo: injeta já, sem esperar o load completo
+      // (anúncios/telemetria do LinkedIn demoram e travavam a abertura).
+      // O content script espera o body se ainda não existir.
+      if (!isTargetLinkedInPage(changeInfo.url || tab?.url)) {
         return;
       }
       finishResolve();
@@ -163,7 +163,7 @@ function waitForTargetPageLoad(tabId, timeoutMs = 20000) {
       if (chrome.runtime.lastError || !tab) {
         return;
       }
-      if (tab.status === "complete" && isTargetLinkedInPage(tab.url)) {
+      if (isTargetLinkedInPage(tab.url)) {
         finishResolve();
       }
     });
@@ -219,9 +219,11 @@ function storageRemove(keys) {
  * vale na página do modo pedido: navegação manual do usuário, sem
  * flag, nunca recebe injeção.
  */
+const reopenInFlight = new Set();
+
 async function maybeReopenPanel(tabId, tabUrl) {
   const pageKind = pageKindForUrl(tabUrl);
-  if (!pageKind) {
+  if (!pageKind || reopenInFlight.has(tabId)) {
     return;
   }
   const payload = await storageGet([PENDING_REOPEN_STORAGE_KEY]);
@@ -238,22 +240,42 @@ async function maybeReopenPanel(tabId, tabUrl) {
     }
     return;
   }
-  // Consome a flag ANTES de injetar: uso único mesmo se injetar falhar.
-  await storageRemove([PENDING_REOPEN_STORAGE_KEY]);
+  reopenInFlight.add(tabId);
   try {
     await injectIntoTab(tabId);
+    // Consome a flag só depois de injetar: se a injeção precoce falhar,
+    // o próximo evento da aba tenta de novo dentro da validade.
+    await storageRemove([PENDING_REOPEN_STORAGE_KEY]);
     await setActionFeedback(tabId, false);
+    // Troca de modo já varre com o nicho atual (uma vez). Sem nicho,
+    // o painel só abre. Abertura manual pelo ícone não passa por aqui.
+    if (flag.autoScan && typeof flag.targetArea === "string" && flag.targetArea.trim()) {
+      try {
+        await chrome.tabs.sendMessage(tabId, {
+          type: "lns-auto-scan",
+          mode,
+          targetArea: flag.targetArea,
+          at,
+        });
+      } catch (_) {
+        // Painel abriu; a pessoa clica em Buscar se a ordem se perder.
+      }
+    }
   } catch (_) {
     await setActionFeedback(tabId, true);
+  } finally {
+    reopenInFlight.delete(tabId);
   }
 }
 
 if (chrome.tabs?.onUpdated) {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (changeInfo.status !== "complete") {
+    // Ao chegar na URL alvo (loading) já tenta; complete é a rede de
+    // segurança se a tentativa precoce falhar. Sem flag, nada injeta.
+    if (!changeInfo.url && changeInfo.status !== "complete") {
       return;
     }
-    maybeReopenPanel(tabId, tab?.url || changeInfo.url || "").catch(() => {});
+    maybeReopenPanel(tabId, changeInfo.url || tab?.url || "").catch(() => {});
   });
 }
 

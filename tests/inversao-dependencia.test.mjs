@@ -65,7 +65,7 @@ test("deduplicação página + complemento mantém maior afinidade", () => {
     publicIdentifier: "ana-ficticia",
     sourceIdentifier: "ana-ficticia",
     profileUrl: "https://www.linkedin.com/in/ana-ficticia/",
-    avatarUrl: "https://exemplo.invalid/avatar.png",
+    avatarUrl: "https://media.licdn.com/dms/image/v2/ficticio/profile-displayphoto-shrink_100_100/0/1",
     affinity: 100,
     source: "Rede",
   }, {
@@ -83,7 +83,7 @@ test("deduplicação página + complemento mantém maior afinidade", () => {
   const ana = merged.find((row) => row.publicIdentifier === "ana-ficticia");
   assert.equal(ana.affinity, 100);
   assert.equal(ana.headline, "DevOps Engineer | Cloud");
-  assert.equal(ana.avatarUrl, "https://exemplo.invalid/avatar.png");
+  assert.equal(ana.avatarUrl, "https://media.licdn.com/dms/image/v2/ficticio/profile-displayphoto-shrink_100_100/0/1");
 });
 
 test("falha da consulta direta é invisível e não depende de texto de erro", () => {

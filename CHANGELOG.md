@@ -13,7 +13,9 @@ Relançamento profissional: mesma ideia, acabamento de produto.
   se o LinkedIn mudar o contrato dela, a varredura conclui com a
   leitura da página, sem erro na sua cara.
 - Painel reabre sozinho ao trocar entre Rede e Mercado pelos botões
-  do painel, já no modo certo e com o nicho preservado.
+  do painel, já no modo certo, com o nicho preservado e varrendo
+  naquele modo sem precisar clicar de novo. A abertura é imediata ao
+  chegar na página, sem esperar o carregamento completo dela.
 - Diagnóstico sobrevive à navegação (guardado localmente, sem dado
   de contato) e toda saída de erro deixa um status final claro.
 
@@ -34,6 +36,10 @@ Relançamento profissional: mesma ideia, acabamento de produto.
 - Falha ao abrir agora mostra aviso no ícone, em vez de silêncio.
 - Erros em linguagem simples, dizendo o que fazer.
 - Guia rápido de primeiro uso dentro do painel.
+- Foto de perfil nas linhas dos dois modos (a mesma URL pública que
+  a página já mostra; nada é baixado nem guardado), com inicial como
+  reserva quando não há foto. Nome de exibição real em vez do
+  endereço do perfil quando o card o traz.
 - Busca avançada do nicho: vírgula separa alternativas (OU) e
   `-termo` exclui. Ex.: `devops, sre -junior`.
 - Backup do mini-CRM: exportar e importar status e notas em JSON.
@@ -43,7 +49,7 @@ Relançamento profissional: mesma ideia, acabamento de produto.
 
 ### Engenharia e presença
 
-- Helpers puros em `shared.js`, testados com `node --test` (23 testes).
+- Helpers puros em `shared.js`, testados com `node --test` (30 testes).
 - CI no GitHub Actions: sintaxe, testes, validação de manifest/locales
   e geração dos pacotes como artefato.
 - Build reproduzível gerando zip limpo para Chrome/Edge e variante

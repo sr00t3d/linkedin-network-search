@@ -64,6 +64,8 @@
     lastError: "",
     truncationNotice: "",
     requestTimestamps: [],
+    pendingAutoScan: null,
+    overlayReady: false,
   };
   const scrollLockState = {
     locked: false,
@@ -1070,6 +1072,9 @@
       delete state.queueNamePendingSince[rowKey];
     }
     const raw = normalizeText(row?.name || "");
+    if (raw && Shared && Shared.isSlugLikeName(raw, row?.publicIdentifier || row?.sourceIdentifier || "")) {
+      return Shared.pickDisplayName([], row?.publicIdentifier || row?.sourceIdentifier || raw);
+    }
     if (raw && !hasMixedStylizedScripts(raw) && !isOpaqueDisplayToken(raw)) {
       return raw;
     }
@@ -1450,10 +1455,40 @@
     return endpoints;
   }
 
+  function extractAvatarFromVoyagerNode(node) {
+    if (!node || typeof node !== "object") {
+      return "";
+    }
+    const candidates = [];
+    const vector = node.profilePicture?.displayImageReference?.vectorImage
+      || node.picture?.displayImageReference?.vectorImage
+      || node.profilePicture?.vectorImage
+      || null;
+    const rootUrl = readText(vector?.rootUrl);
+    const artifacts = Array.isArray(vector?.artifacts) ? vector.artifacts : [];
+    artifacts.forEach((artifact) => {
+      const segment = readText(artifact?.fileIdentifyingUrlPathSegment);
+      if (rootUrl && segment) {
+        candidates.push(`${rootUrl}${segment}`);
+      }
+    });
+    try {
+      const serialized = JSON.stringify(node).replace(/\\\//g, "/");
+      const direct = serialized.match(/https:\/\/[^"'\\\s]*licdn\.com\/[^"'\\\s]*/g) || [];
+      candidates.push(...direct);
+    } catch (_) {
+      // nó não serializável: sem foto, inicial assume
+    }
+    return Shared ? Shared.pickAvatarUrl(candidates) : "";
+  }
+
   function buildProfileRecord(node, targetArea) {
     const firstName = readText(node?.firstName);
     const lastName = readText(node?.lastName);
-    const fullName = normalizeText(`${firstName} ${lastName}`) || "Sem nome";
+    const candidateIdentifierEarly = normalizePublicIdentifier(readText(node?.publicIdentifier));
+    const fullName = Shared
+      ? Shared.pickDisplayName([normalizeText(`${firstName} ${lastName}`)], candidateIdentifierEarly)
+      : (normalizeText(`${firstName} ${lastName}`) || "Sem nome");
     const headline = readText(node?.headline);
     const candidateIdentifier = normalizePublicIdentifier(readText(node?.publicIdentifier));
     const publicIdentifier = isLikelyPublicIdentifier(candidateIdentifier) ? candidateIdentifier : "";
@@ -1465,7 +1500,7 @@
       publicIdentifier,
       sourceIdentifier: candidateIdentifier,
       profileUrl: publicIdentifier ? `https://www.linkedin.com/in/${encodeURIComponent(publicIdentifier)}/` : "",
-      avatarUrl: "",
+      avatarUrl: extractAvatarFromVoyagerNode(node),
       source: "Rede",
       affinity,
     };
@@ -1511,12 +1546,16 @@
       source: mergeSourceLabel(current.source, row.source),
       degree: normalizeText(current.degree || row.degree || ""),
       affinity: Math.max(Number(current.affinity || 0), Number(row.affinity || 0)),
-      name: normalizeText(preferred.name || current.name || row.name || ""),
+      name: Shared
+        ? Shared.pickDisplayName([preferred.name, current.name, row.name], preferred.publicIdentifier || current.publicIdentifier || row.publicIdentifier || preferred.sourceIdentifier || "")
+        : normalizeText(preferred.name || current.name || row.name || ""),
       headline: normalizeText(preferred.headline || current.headline || row.headline || ""),
       publicIdentifier: normalizeText(preferred.publicIdentifier || current.publicIdentifier || row.publicIdentifier || ""),
       sourceIdentifier: normalizeText(preferred.sourceIdentifier || current.sourceIdentifier || row.sourceIdentifier || ""),
       profileUrl: normalizeText(preferred.profileUrl || current.profileUrl || row.profileUrl || ""),
-      avatarUrl: normalizeText(preferred.avatarUrl || current.avatarUrl || row.avatarUrl || ""),
+      avatarUrl: Shared
+        ? Shared.pickAvatarUrl([preferred.avatarUrl, current.avatarUrl, row.avatarUrl])
+        : normalizeText(preferred.avatarUrl || current.avatarUrl || row.avatarUrl || ""),
     };
     state.matchIndex.set(key, merged);
   }
@@ -1658,11 +1697,25 @@
     }
   }
 
+  // Painel pode abrir antes de a lista renderizar (injeção precoce):
+  // espera limitada pelos primeiros cards, sem travar se não vierem.
+  async function waitForProfileCards(timeoutMs = 9000) {
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < timeoutMs) {
+      if (countDomProfileIdentifiers() > 0) {
+        return true;
+      }
+      await sleep(400);
+    }
+    return countDomProfileIdentifiers() > 0;
+  }
+
   async function runNetworkScanner() {
     updateStatus(
       `${t("Lendo os perfis da página para", "Reading the profiles on the page for")}: ${state.targetArea}`
     );
     updateScanModeIndicator();
+    await waitForProfileCards();
     // Caminho principal: leitura da página, com rolagem educada.
     const domResult = await runDomScanner("Rede");
     // Acelerador opcional, só se a página rendeu pouco. Invisível.
@@ -1857,7 +1910,7 @@
   }
 
   function decodeEscapedText(value) {
-    const text = normalizeText(value);
+    const text = normalizeText(value).replace(/\\\//g, "/");
     if (!text) {
       return "";
     }
@@ -1878,6 +1931,23 @@
       return [];
     }
 
+    // Valor do campo mais próximo da posição do publicIdentifier:
+    // a janela pode conter campos do perfil vizinho.
+    const closestField = (windowText, field, center) => {
+      const pattern = new RegExp(`"${field}":"([^"]*)"`, "g");
+      let best = "";
+      let bestDistance = Infinity;
+      let fieldMatch = null;
+      while ((fieldMatch = pattern.exec(windowText)) !== null) {
+        const distance = Math.abs(fieldMatch.index - center);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = fieldMatch[1];
+        }
+      }
+      return decodeEscapedText(best);
+    };
+
     const rows = [];
     const seen = new Set();
     const profileRegex = /"publicIdentifier":"([^"]+)"/g;
@@ -1888,28 +1958,35 @@
         continue;
       }
 
-      const start = Math.max(0, match.index - 900);
-      const end = Math.min(html.length, match.index + 1800);
+      const start = Math.max(0, match.index - 1600);
+      const end = Math.min(html.length, match.index + 3200);
       const windowText = html.slice(start, end);
+      const center = match.index - start;
 
-      const firstName = decodeEscapedText((windowText.match(/"firstName":"([^"]*)"/) || [])[1] || "");
-      const lastName = decodeEscapedText((windowText.match(/"lastName":"([^"]*)"/) || [])[1] || "");
-      const headline = decodeEscapedText((windowText.match(/"headline":"([^"]*)"/) || [])[1] || "");
-      const imageUrl = decodeEscapedText((windowText.match(/"rootUrl":"([^"]+)"/) || [])[1] || "");
-      const artifactPath = decodeEscapedText((windowText.match(/"fileIdentifyingUrlPathSegment":"([^"]+)"/) || [])[1] || "");
-      const fullName = normalizeText(`${firstName} ${lastName}`) || formatIdentifierAsName(publicIdentifier) || "Perfil do LinkedIn";
+      const firstName = closestField(windowText, "firstName", center);
+      const lastName = closestField(windowText, "lastName", center);
+      const headline = closestField(windowText, "headline", center);
+      const imageUrl = closestField(windowText, "rootUrl", center);
+      const artifactPath = closestField(windowText, "fileIdentifyingUrlPathSegment", center);
+      const fullName = Shared
+        ? Shared.pickDisplayName([normalizeText(`${firstName} ${lastName}`)], publicIdentifier)
+        : (normalizeText(`${firstName} ${lastName}`) || formatIdentifierAsName(publicIdentifier) || "Perfil do LinkedIn");
       const normalizedHeadline = normalizeText(headline);
       const affinity = calculateScore(normalizedHeadline, state.targetArea);
       if (affinity <= 0) {
         continue;
       }
 
-      let avatarUrl = "";
-      if (imageUrl && artifactPath) {
-        avatarUrl = `${imageUrl}${artifactPath}`;
-      } else if (imageUrl) {
-        avatarUrl = imageUrl;
-      }
+      const directPhotos = (windowText.replace(/\\\//g, "/")
+        .match(/https:\/\/[^"'\\\s]*licdn\.com\/[^"'\\\s]*/g) || [])
+        .filter((url) => /profile|displayphoto|shrink/i.test(url));
+      const avatarUrl = Shared
+        ? Shared.pickAvatarUrl([
+          imageUrl && artifactPath ? `${imageUrl}${artifactPath}` : "",
+          ...directPhotos,
+          imageUrl,
+        ])
+        : "";
 
       seen.add(publicIdentifier);
       rows.push({
@@ -2538,6 +2615,9 @@
     ) {
       return false;
     }
+    if (Shared ? Shared.isSlugLikeName(text, "") : /^[a-z0-9]+(?:[-_.][a-z0-9]+)+$/.test(text)) {
+      return false;
+    }
     const words = text.split(/\s+/).filter(Boolean);
     if (words.length < 1 || words.length > 5) {
       return false;
@@ -2650,56 +2730,78 @@
   function extractNameFromCard(card, anchor, identifier) {
     const selectors = [
       ".mn-connection-card__name",
+      ".entity-result__title-text span[aria-hidden='true']",
+      ".entity-result__title-text a span",
       "a[href*='/in/'] .entity-result__title-text span[aria-hidden='true']",
       "a[href*='/in/'] span[aria-hidden='true']",
       ".discover-person-card__name",
+      ".mn-connection-card__link span",
     ];
-
-    const strictCandidates = [
+    const candidates = [
       normalizeText(anchor?.querySelector("span[aria-hidden='true']")?.textContent || ""),
       normalizeText(anchor?.textContent || ""),
       extractNameFromAriaLabel(anchor?.getAttribute("aria-label") || ""),
+      normalizeText(anchor?.getAttribute("title") || ""),
+      extractNameFromAriaLabel(card?.getAttribute?.("aria-label") || ""),
     ];
-    for (const candidate of strictCandidates) {
-      if (isLikelyPersonName(candidate)) {
-        return candidate;
-      }
-    }
-
+    // Foto do card costuma trazer o nome real no alt; outros links do
+    // mesmo card também. Slug nunca vence nome real (pickDisplayName).
+    card?.querySelectorAll?.("img[alt]").forEach((image) => {
+      candidates.push(normalizeText(image.getAttribute("alt") || ""));
+    });
+    card?.querySelectorAll?.('a[href*="/in/"]').forEach((link) => {
+      candidates.push(extractNameFromAriaLabel(link.getAttribute("aria-label") || ""));
+      candidates.push(normalizeText(link.querySelector("span[aria-hidden='true']")?.textContent || ""));
+      candidates.push(normalizeText(link.textContent || ""));
+    });
     for (const selector of selectors) {
-      const element = card.querySelector(selector);
-      const value = normalizeText(element?.textContent || "");
-      if (isLikelyPersonName(value)) {
-        return value;
-      }
+      candidates.push(normalizeText(card?.querySelector?.(selector)?.textContent || ""));
     }
-
-    return identifier;
+    const usable = candidates.filter((candidate) => isLikelyPersonName(candidate));
+    if (Shared) {
+      return Shared.pickDisplayName(usable, identifier);
+    }
+    return usable[0] || identifier;
   }
 
   function extractAvatarFromCard(card, anchor) {
-    const selectors = [
+    // No HTML buscado (Mercado) a foto vem em data-delayed-url/srcset e
+    // o src é placeholder; na página viva vem em src/currentSrc.
+    const images = [];
+    const seenImages = new Set();
+    const pushImage = (image) => {
+      if (image && !seenImages.has(image)) {
+        seenImages.add(image);
+        images.push(image);
+      }
+    };
+    [
       ".mn-connection-card__picture img",
       ".presence-entity__image",
       ".ivm-view-attr__img--centered",
       "img.EntityPhoto-circle-3",
       "img.EntityPhoto-circle-4",
       "img",
-    ];
+    ].forEach((selector) => pushImage(card?.querySelector?.(selector)));
+    card?.querySelectorAll?.("img").forEach(pushImage);
+    pushImage(anchor?.querySelector?.("img"));
 
-    for (const selector of selectors) {
-      const image = card.querySelector(selector) || anchor?.querySelector("img");
-      const src = normalizeText(image?.getAttribute("src") || image?.src || "");
-      if (!src) {
-        continue;
-      }
-      if (src.startsWith("data:")) {
-        continue;
-      }
-      return src;
+    const candidates = [];
+    images.forEach((image) => {
+      candidates.push(
+        image.getAttribute?.("data-delayed-url") || "",
+        image.getAttribute?.("data-src") || "",
+        image.getAttribute?.("srcset") || "",
+        image.getAttribute?.("data-srcset") || "",
+        image.currentSrc || "",
+        image.getAttribute?.("src") || "",
+        image.src || ""
+      );
+    });
+    if (Shared) {
+      return Shared.pickAvatarUrl(candidates);
     }
-
-    return "";
+    return candidates.find((url) => /^https:\/\/[^/]*licdn\.com\//.test(url)) || "";
   }
 
   function getInitials(name) {
@@ -2805,40 +2907,26 @@
   }
 
   function formatIdentifierAsName(identifier) {
+    if (Shared) {
+      return Shared.formatIdentifierAsName(identifier);
+    }
     const raw = normalizeIdentifier(identifier);
     if (!raw) {
       return "";
     }
-    const tokens = raw
-      .split(/[-_.]+/g)
-      .map((part) => part.trim())
-      .filter((part) => /[a-z]/i.test(part) && part.length >= 2 && !/^\d+$/.test(part))
-      .slice(0, 4);
-    if (tokens.length === 0) {
-      return "";
-    }
-    return tokens
-      .map((token) => token.charAt(0).toUpperCase() + token.slice(1))
-      .join(" ");
+    return raw.split(/[-_.]+/g).filter(Boolean)
+      .map((token) => token.charAt(0).toUpperCase() + token.slice(1)).join(" ");
   }
 
   function resolveSafeDisplayName(name, publicIdentifier, sourceIdentifier) {
+    if (Shared) {
+      return Shared.pickDisplayName([name], publicIdentifier || sourceIdentifier);
+    }
     const candidate = normalizeText(name);
     if (isLikelyPersonName(candidate)) {
       return candidate;
     }
-
-    const fromPublicId = formatIdentifierAsName(publicIdentifier);
-    if (isLikelyPersonName(fromPublicId)) {
-      return fromPublicId;
-    }
-
-    const fromSourceId = formatIdentifierAsName(sourceIdentifier);
-    if (isLikelyPersonName(fromSourceId)) {
-      return fromSourceId;
-    }
-
-    return "Perfil do LinkedIn";
+    return formatIdentifierAsName(publicIdentifier || sourceIdentifier) || "Perfil do LinkedIn";
   }
 
   function collectProfilesFromDom(source = "Rede", trackSeen = null) {
@@ -3005,9 +3093,10 @@
         <article class="lns-row">
           <div class="lns-row-top">
             <div class="lns-avatar-wrap">
-              ${row.avatarUrl
-                ? `<img class="lns-avatar" src="${escapeHtml(row.avatarUrl)}" alt="${escapeHtml(displayName)}" loading="lazy" />`
-                : `<div class="lns-avatar-fallback">${escapeHtml(getInitials(displayName))}</div>`}
+              <div class="lns-avatar-fallback" aria-hidden="true">${escapeHtml(getInitials(displayName))}</div>
+              ${row.avatarUrl && (!Shared || Shared.isSafeAvatarUrl(row.avatarUrl))
+                ? `<img class="lns-avatar" src="${escapeHtml(row.avatarUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
+                : ""}
             </div>
             <div class="lns-main">
               <a class="lns-name" href="${profilePath}" target="_blank" rel="noopener noreferrer">${escapeHtml(displayName)}</a>
@@ -3335,6 +3424,9 @@
       updateScanModeIndicator();
       if (window.location.href === targetUrl) {
         syncPageContextUi();
+        // Já está na página do modo pedido: varre com o nicho atual.
+        state.pendingAutoScan = { mode, targetArea: state.targetArea, autoScan: true, at: Date.now() };
+        maybeAutoScan();
         return;
       }
       // Flag de uso único: o background reinjeta o painel ao chegar,
@@ -3348,6 +3440,7 @@
                 [PENDING_REOPEN_STORAGE_KEY]: {
                   mode,
                   targetArea: state.targetArea,
+                  autoScan: true,
                   at: Date.now(),
                 },
               }, () => resolve());
@@ -3498,6 +3591,12 @@
         refs.reviewBanner.hidden = true;
       }
     });
+    refs.list.addEventListener("error", (event) => {
+      const target = event.target;
+      if (target instanceof HTMLImageElement && target.classList.contains("lns-avatar")) {
+        target.remove();
+      }
+    }, true);
     refs.list.addEventListener("click", async (event) => {
       const target = event.target;
       if (!(target instanceof Element)) {
@@ -3629,10 +3728,54 @@
         updateOnboarding();
         updateNotice();
         renderResults();
-        refs.areaInput.focus();
+        state.overlayReady = true;
+        if (!maybeAutoScan()) {
+          refs.areaInput.focus();
+        }
       });
   }
 
+  /**
+   * Troca de modo pelos botões Ir para Rede/Mercado já varre naquele
+   * modo com o nicho atual, uma única vez. Abertura manual pelo ícone
+   * não recebe esta ordem e nunca varre sozinha.
+   */
+  function maybeAutoScan() {
+    const pending = state.pendingAutoScan;
+    if (!pending || state.loading || !state.overlayReady) {
+      return false;
+    }
+    const niche = normalizeText(pending.targetArea || refs.areaInput?.value || state.targetArea || "");
+    const pageKind = getCurrentPageKind();
+    const allowed = Shared
+      ? Shared.shouldAutoScanOnReopen(pending, Date.now(), pageKind, niche)
+      : Boolean(niche && pending.mode === pageKind);
+    state.pendingAutoScan = null;
+    if (!allowed) {
+      return false;
+    }
+    if (refs.areaInput) {
+      refs.areaInput.value = niche;
+    }
+    state.targetArea = niche;
+    updateStatus(
+      `${t("Trocou de modo: varrendo", "Switched mode: scanning")} `
+      + `${pending.mode === "market" ? t("o Mercado", "the Market") : t("a Rede", "the Network")} `
+      + `${t("para", "for")}: ${niche}`
+    );
+    runScanner().catch(() => {});
+    return true;
+  }
+
+  globalThis.__lnsAutoScanHandler = (message) => {
+    state.pendingAutoScan = {
+      mode: message?.mode === "market" ? "market" : "network",
+      targetArea: normalizeText(message?.targetArea || ""),
+      autoScan: true,
+      at: Number(message?.at) || Date.now(),
+    };
+    maybeAutoScan();
+  };
   globalThis.__lnsToggleHandler = () => {
     if (document.getElementById("lns-overlay")) {
       closeOverlay();
@@ -3648,6 +3791,13 @@
   ) {
     globalThis.__lnsToggleListenerInstalled = true;
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message?.type === "lns-auto-scan") {
+        if (globalThis.__lnsAutoScanHandler) {
+          globalThis.__lnsAutoScanHandler(message);
+        }
+        sendResponse({ ok: true });
+        return;
+      }
       if (message?.type !== "lns-toggle") {
         return;
       }
@@ -3658,5 +3808,9 @@
     });
   }
 
-  createOverlay();
+  if (document.body) {
+    createOverlay();
+  } else {
+    document.addEventListener("DOMContentLoaded", () => createOverlay(), { once: true });
+  }
 })();

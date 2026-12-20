@@ -383,12 +383,12 @@
           ...other,
           ...preferred,
           affinity: Math.max(Number(current.affinity) || 0, Number(row.affinity) || 0),
-          name: normalizeText(preferred.name || other.name || ""),
+          name: pickDisplayName([preferred.name, other.name], preferred.publicIdentifier || other.publicIdentifier || preferred.sourceIdentifier || other.sourceIdentifier || ""),
           headline: normalizeText(preferred.headline || other.headline || ""),
           publicIdentifier: normalizeText(preferred.publicIdentifier || other.publicIdentifier || ""),
           sourceIdentifier: normalizeText(preferred.sourceIdentifier || other.sourceIdentifier || ""),
           profileUrl: normalizeText(preferred.profileUrl || other.profileUrl || ""),
-          avatarUrl: normalizeText(preferred.avatarUrl || other.avatarUrl || ""),
+          avatarUrl: pickAvatarUrl([preferred.avatarUrl, other.avatarUrl]),
           degree: normalizeText(preferred.degree || other.degree || ""),
         });
       }
@@ -444,13 +444,24 @@
         continue;
       }
       seen.add(anchor.identifier);
-      const cardEnd = i + 1 < anchors.length ? anchors[i + 1].index : Math.min(text.length, anchor.end + 1200);
+      // Card pode ter vários links do mesmo perfil (foto + nome):
+      // o card só termina no próximo perfil diferente.
+      const nextOther = anchors.slice(i + 1).find((other) => other.identifier !== anchor.identifier);
+      const cardEnd = nextOther ? nextOther.index : Math.min(text.length, anchor.end + 1200);
       const cardHtml = text.slice(anchor.index, Math.min(cardEnd, anchor.end + 1200));
       const lines = stripHtmlToLines(cardHtml);
       const anchorLines = stripHtmlToLines(anchor.anchorHtml);
-      const name = anchorLines.find((line) => line.length >= 2 && !CARD_NOISE_LINE.test(line)) || lines[0] || "";
+      const { avatarUrl, alt } = extractAvatarFromHtml(cardHtml);
+      const ariaLabel = readHtmlAttr(anchor.anchorHtml, "aria-label")
+        || readHtmlAttr(text.slice(anchor.index, anchor.end), "aria-label");
+      const name = pickDisplayName([
+        anchorLines.find((line) => line.length >= 2 && !CARD_NOISE_LINE.test(line) && !isSlugLikeName(line, anchor.identifier)) || "",
+        alt,
+        ariaLabel.replace(/^(ver|view|abrir|open)\s+/i, "").replace(/('s|’s)?\s+(perfil|profile)$/i, ""),
+        lines.find((line) => !isSlugLikeName(line, anchor.identifier)) || "",
+      ], anchor.identifier);
       const headline = lines
-        .filter((line) => line !== name && !CARD_NOISE_LINE.test(line) && line.length >= 4)
+        .filter((line) => line !== name && !CARD_NOISE_LINE.test(line) && !isSlugLikeName(line, anchor.identifier) && line.length >= 4)
         .sort((a, b) => b.length - a.length)[0] || "";
       const affinity = calculateScore(headline, targetArea);
       if (affinity <= 0) {
@@ -465,13 +476,184 @@
         profileUrl: publicIdentifier
           ? `https://www.linkedin.com/in/${encodeURIComponent(publicIdentifier)}/`
           : "",
-        avatarUrl: "",
+        avatarUrl,
         degree: "",
         source: normalizeText(source || "Rede"),
         affinity,
       });
     }
     return { rows, profilesSeen: seen.size };
+  }
+
+
+  /** Foto de perfil: só https do CDN do LinkedIn ou do próprio site. */
+  function isSafeAvatarUrl(rawUrl) {
+    const text = normalizeText(rawUrl).replace(/\\\//g, "/");
+    if (!text || /\s/.test(text) || text.startsWith("data:")) {
+      return false;
+    }
+    try {
+      const parsed = new URL(text);
+      const host = normalizeText(parsed.hostname || "").toLowerCase();
+      if (parsed.protocol !== "https:") {
+        return false;
+      }
+      return host === "licdn.com" || host.endsWith(".licdn.com")
+        || host === "linkedin.com" || host === "www.linkedin.com";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function sanitizeAvatarUrl(rawUrl) {
+    const text = normalizeText(rawUrl).replace(/\\\//g, "/").replace(/&amp;/g, "&");
+    return isSafeAvatarUrl(text) ? text : "";
+  }
+
+  /** Extrai URLs de um srcset ("url 100w, url2 200w"), maior primeiro. */
+  function parseSrcsetUrls(srcset) {
+    const text = normalizeText(srcset);
+    if (!text) {
+      return [];
+    }
+    return text
+      .split(",")
+      .map((part) => {
+        const bits = normalizeText(part).split(/\s+/).filter(Boolean);
+        const descriptor = bits[1] || "";
+        const width = Number((descriptor.match(/^(\d+)w$/) || [])[1] || 0);
+        const density = Number((descriptor.match(/^([\d.]+)x$/) || [])[1] || 0);
+        return { url: bits[0] || "", score: width || density * 100 };
+      })
+      .filter((entry) => entry.url)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.url);
+  }
+
+  /** Primeira foto válida entre candidatos (src, srcset, data-*...). */
+  function pickAvatarUrl(candidates) {
+    for (const candidate of Array.isArray(candidates) ? candidates : []) {
+      const text = normalizeText(candidate);
+      if (!text) {
+        continue;
+      }
+      const direct = sanitizeAvatarUrl(text);
+      if (direct) {
+        return direct;
+      }
+      for (const url of parseSrcsetUrls(text)) {
+        const safe = sanitizeAvatarUrl(url);
+        if (safe) {
+          return safe;
+        }
+      }
+    }
+    return "";
+  }
+
+  function readHtmlAttr(tagHtml, attrName) {
+    const pattern = new RegExp(`${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i");
+    const match = String(tagHtml ?? "").match(pattern);
+    return normalizeText(match?.[1] || match?.[2] || "").replace(/&amp;/g, "&");
+  }
+
+  /** Foto + texto alternativo do primeiro <img> válido de um HTML de card. */
+  function extractAvatarFromHtml(html) {
+    const text = String(html ?? "");
+    const imgRegex = /<img\b[^>]*>/gi;
+    let match = null;
+    let firstAlt = "";
+    while ((match = imgRegex.exec(text)) !== null) {
+      const tag = match[0];
+      if (!firstAlt) {
+        firstAlt = readHtmlAttr(tag, "alt");
+      }
+      const avatarUrl = pickAvatarUrl([
+        readHtmlAttr(tag, "data-delayed-url"),
+        readHtmlAttr(tag, "data-src"),
+        readHtmlAttr(tag, "srcset"),
+        readHtmlAttr(tag, "data-srcset"),
+        readHtmlAttr(tag, "src"),
+      ]);
+      if (avatarUrl) {
+        return { avatarUrl, alt: readHtmlAttr(tag, "alt") || firstAlt };
+      }
+    }
+    return { avatarUrl: "", alt: firstAlt };
+  }
+
+  /**
+   * Nome que na verdade é o slug do perfil ("ana-exemplo",
+   * "ana-exemplo-7a36751ba"): sem espaço, minúsculo, com hífen.
+   * Não confundir com nome real de uma palavra ou com hífen e espaço.
+   */
+  function isSlugLikeName(name, identifier) {
+    const text = normalizeText(name);
+    if (!text) {
+      return false;
+    }
+    const slug = normalizePublicIdentifier(identifier || "");
+    if (slug && normalizePublicIdentifier(text) === slug) {
+      return true;
+    }
+    if (/\s/.test(text)) {
+      return false;
+    }
+    return /^[a-z0-9]+(?:[-_.][a-z0-9]+)+$/.test(text);
+  }
+
+  function formatIdentifierAsName(identifier) {
+    const raw = normalizeIdentifier(identifier);
+    if (!raw) {
+      return "";
+    }
+    const tokens = raw
+      .split(/[-_.]+/g)
+      .map((part) => part.trim())
+      .filter((part) => /[a-z]/i.test(part) && part.length >= 2 && !/^\d+$/.test(part))
+      .filter((part) => !(part.length >= 5 && /\d/.test(part)))
+      .slice(0, 4);
+    if (tokens.length === 0) {
+      return "";
+    }
+    return tokens
+      .map((token) => token.charAt(0).toUpperCase() + token.slice(1))
+      .join(" ");
+  }
+
+  /**
+   * Nome de exibição: primeiro candidato que pareça nome de pessoa e
+   * não seja o slug; sem candidato, formata o slug; por fim, genérico.
+   */
+  function pickDisplayName(candidates, identifier) {
+    for (const candidate of Array.isArray(candidates) ? candidates : []) {
+      const text = normalizeText(candidate).replace(/\s+/g, " ");
+      if (!text || text.length < 3 || text.length > 80 || text.includes("|")) {
+        continue;
+      }
+      if (isSlugLikeName(text, identifier)) {
+        continue;
+      }
+      if (/^(conectar|connect|mensagem|message|seguir|follow|seguindo|following|ver perfil|view profile)$/i.test(text)) {
+        continue;
+      }
+      if (/[\p{L}]/u.test(text)) {
+        return text;
+      }
+    }
+    return formatIdentifierAsName(identifier) || "Perfil do LinkedIn";
+  }
+
+  /**
+   * Auto-varredura ao reabrir pela troca de modo: só com flag válida
+   * (uso único, modo certo, fresca) e nicho preenchido. Abertura
+   * manual pelo ícone não tem flag, então nunca dispara sozinha.
+   */
+  function shouldAutoScanOnReopen(flag, nowMs, pageKind, niche) {
+    if (!normalizeText(niche)) {
+      return false;
+    }
+    return isPendingReopenValid(flag, nowMs, pageKind);
   }
 
   /**
@@ -547,5 +729,14 @@
     sanitizeDiagnosticText,
     buildDiagnosticRecord,
     isPendingReopenValid,
+    isSafeAvatarUrl,
+    sanitizeAvatarUrl,
+    parseSrcsetUrls,
+    pickAvatarUrl,
+    extractAvatarFromHtml,
+    isSlugLikeName,
+    formatIdentifierAsName,
+    pickDisplayName,
+    shouldAutoScanOnReopen,
   };
 });

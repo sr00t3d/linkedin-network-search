@@ -607,6 +607,7 @@ body.lns-page-scroll-locked {
 }
 
 .lns-avatar-wrap {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -623,6 +624,8 @@ body.lns-page-scroll-locked {
 }
 
 .lns-avatar {
+  position: absolute;
+  inset: 0;
   object-fit: cover;
   border: 1px solid #d6e2f3;
   background: #fff;
