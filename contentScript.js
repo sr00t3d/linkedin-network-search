@@ -16,6 +16,8 @@
     connectionHeaderVariant: 0,
     memberIdentity: "",
     voyagerBlocked: false,
+    scannedProfileKeys: new Set(),
+    directLookupUsed: false,
     viewFilter: "all",
     sortBy: "affinity",
     sortDir: "desc",
@@ -74,6 +76,10 @@
   const refs = {};
   const CONTACT_META_STORAGE_KEY = "lns_contact_meta_v1";
   const UI_PREFS_STORAGE_KEY = "lns_ui_prefs_v1";
+  const DIAGNOSTIC_STORAGE_KEY = "lns_diagnostic_v1";
+  const PENDING_REOPEN_STORAGE_KEY = "lns_pending_reopen_v1";
+  const MAX_NETWORK_PROFILES = 1000;
+  const DIRECT_LOOKUP_COMPLEMENT_THRESHOLD = 200;
   const CONTACT_STATUS_ORDER = ["novo", "contatado", "followup", "qualificado"];
   const PROJECT_LINKS = {
     site: "https://perciocastelo.com.br/",
@@ -253,6 +259,61 @@
     await new Promise((resolve) => {
       storage.set({ [CONTACT_META_STORAGE_KEY]: state.contactMeta }, () => resolve());
     });
+  }
+
+  function recordLastError(message) {
+    const clean = Shared
+      ? Shared.sanitizeDiagnosticText(message)
+      : String(message ?? "").slice(0, 600);
+    state.lastError = clean;
+    persistDiagnostic().catch(() => {});
+  }
+
+  async function persistDiagnostic() {
+    const storage = getStorageApi();
+    if (!storage) {
+      return;
+    }
+    const record = Shared
+      ? Shared.buildDiagnosticRecord({
+        version: APP_VERSION,
+        mode: state.sourceMode,
+        page: getCurrentPageKind(),
+        scanned: state.scanned,
+        matches: state.matches.length,
+        lastError: state.lastError,
+        at: new Date().toISOString(),
+      })
+      : { lastError: String(state.lastError || "").slice(0, 600), at: new Date().toISOString() };
+    await new Promise((resolve) => {
+      storage.set({ [DIAGNOSTIC_STORAGE_KEY]: record }, () => resolve());
+    });
+  }
+
+  async function loadPersistedDiagnostic() {
+    const storage = getStorageApi();
+    if (!storage) {
+      return;
+    }
+    const payload = await new Promise((resolve) => {
+      storage.get([DIAGNOSTIC_STORAGE_KEY], (result) => resolve(result || {}));
+    });
+    const record = payload?.[DIAGNOSTIC_STORAGE_KEY];
+    if (record && typeof record === "object" && !state.lastError) {
+      state.lastError = Shared
+        ? Shared.sanitizeDiagnosticText(record.lastError || "")
+        : String(record.lastError || "").slice(0, 600);
+    }
+  }
+
+  function noteScannedProfiles(keys) {
+    for (const key of keys || []) {
+      const clean = normalizeIdentifier(key);
+      if (clean) {
+        state.scannedProfileKeys.add(clean);
+      }
+    }
+    state.scanned = state.scannedProfileKeys.size;
   }
 
   function getMetaForRow(row) {
@@ -533,7 +594,7 @@
     }
   }
 
-  function updateProgress(pagesRead, totalPages, label = "") {
+  function updateProgress(pagesRead, totalPages, label = "", unitLabel = "") {
     const safePagesRead = Math.max(0, Number(pagesRead) || 0);
     const safeTotalPages = Math.max(0, Number(totalPages) || 0);
     const percent = safeTotalPages > 0
@@ -549,9 +610,10 @@
       refs.progressFill.style.width = `${percent}%`;
     }
     if (refs.progressText) {
+      const unit = unitLabel || t("Páginas lidas", "Pages read");
       const pagesText = safeTotalPages > 0
-        ? `${t("Páginas lidas", "Pages read")}: ${safePagesRead}/${safeTotalPages}`
-        : `${t("Páginas lidas", "Pages read")}: ${safePagesRead}`;
+        ? `${unit}: ${safePagesRead}/${safeTotalPages}`
+        : `${unit}: ${safePagesRead}`;
       const profilesText = `${t("Perfis processados", "Profiles processed")}: ${state.scanned}`;
       const labelText = state.progress.label ? ` | ${state.progress.label}` : "";
       refs.progressText.textContent = `${pagesText} | ${profilesText}${labelText}`;
@@ -562,7 +624,7 @@
     if (state.sourceMode === "market") {
       return t("Modo: Mercado", "Mode: Market");
     }
-    return state.voyagerBlocked ? t("Modo: leitura da página", "Mode: reading the page") : t("Modo: Rede", "Mode: Network");
+    return t("Modo: Rede · leitura da página", "Mode: Network · reading the page");
   }
 
   function updateScanModeIndicator() {
@@ -570,8 +632,8 @@
       return;
     }
     refs.mode.textContent = getScanModeLabel();
-    refs.mode.classList.toggle("is-dom", state.voyagerBlocked);
-    refs.mode.classList.toggle("is-voyager", !state.voyagerBlocked);
+    refs.mode.classList.toggle("is-dom", state.sourceMode !== "market");
+    refs.mode.classList.toggle("is-voyager", state.sourceMode === "market");
   }
 
   function getCurrentPageKind() {
@@ -1461,161 +1523,157 @@
 
   function processNetworkingData(data) {
     const profiles = getConnectionNodes(data);
-    state.scanned += profiles.length;
-
-    const rows = profiles
-      .map((profile) => buildProfileRecord(profile, state.targetArea))
-      .filter((profile) => profile.affinity > 0);
-    rows.forEach(upsertMatchRow);
+    const records = profiles.map((profile) => buildProfileRecord(profile, state.targetArea));
+    noteScannedProfiles(records.map((record) => (
+      record.publicIdentifier || record.sourceIdentifier || record.name
+    )));
+    records
+      .filter((profile) => profile.affinity > 0)
+      .forEach(upsertMatchRow);
     state.matches = [...state.matchIndex.values()];
+    return profiles.length;
   }
 
+  /**
+   * Consulta direta interna (acelerador opcional, nunca caminho
+   * principal): UMA tentativa por página, sem repetir variantes.
+   * Nunca lança erro para o usuário: devolve { ok:false, status } e
+   * quem chama segue com a leitura da página. 401/403/429 param as
+   * consultas diretas na sessão inteira.
+   */
   async function fetchLinkedinNetworking(start = 0, count = 50) {
+    if (state.voyagerBlocked) {
+      return { ok: false, status: 0, skipped: true };
+    }
     const csrfToken = getCsrfToken();
     if (!csrfToken) {
-      throw new Error(t("Não consegui confirmar seu login no LinkedIn. Recarregue a página, confira se está logado e tente de novo.", "I could not confirm your LinkedIn login. Reload the page, check you are signed in, and try again."));
+      recordLastError("direct-lookup: sem confirmacao de login na pagina");
+      return { ok: false, status: 0 };
     }
-
-    const headerVariants = [
-      {
-        "csrf-token": csrfToken,
-        "x-restli-protocol-version": "2.0.0",
-        accept: "application/vnd.linkedin.normalized+json+2.1",
-      },
-    ];
 
     const endpoints = buildConnectionEndpointList(start, count);
-    const failures = [];
-
-    const preferredEndpoint = state.connectionStrategyKey
+    const preferred = state.connectionStrategyKey
       ? endpoints.find((entry) => entry.key === state.connectionStrategyKey)
       : null;
+    // Variante mais específica primeiro quando ela existe; uma só.
+    const endpoint = preferred
+      || endpoints.find((entry) => entry.key === "dash-member-identity")
+      || endpoints[0];
 
-    const requestPlan = [];
-    if (preferredEndpoint) {
-      requestPlan.push({
-        key: preferredEndpoint.key,
-        url: preferredEndpoint.url,
-        headerIndex: state.connectionHeaderVariant,
+    let response = null;
+    try {
+      await throttleRequest();
+      response = await fetch(endpoint.url, {
+        method: "GET",
+        credentials: "include",
+        headers: {
+          "csrf-token": csrfToken,
+          "x-restli-protocol-version": "2.0.0",
+          accept: "application/vnd.linkedin.normalized+json+2.1",
+        },
       });
-    } else {
-      for (const endpoint of endpoints) {
-        for (let headerIndex = 0; headerIndex < headerVariants.length; headerIndex += 1) {
-          requestPlan.push({
-            key: endpoint.key,
-            url: endpoint.url,
-            headerIndex,
-          });
-        }
-      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      recordLastError(`direct-lookup ${endpoint.key} start=${start}: rede ${message}`);
+      return { ok: false, status: 0 };
     }
 
-    for (const requestItem of requestPlan) {
-      const headers = headerVariants[requestItem.headerIndex] || headerVariants[0];
-      let response = null;
-      try {
-        await throttleRequest();
-        response = await fetch(requestItem.url, {
-          method: "GET",
-          credentials: "include",
-          headers,
-        });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        failures.push(`ERR @ ${requestItem.url} -> ${message}`);
-        continue;
-      }
-
-      if (response.ok) {
-        state.connectionStrategyKey = requestItem.key;
-        state.connectionHeaderVariant = requestItem.headerIndex;
-        return response.json();
-      }
-
-      let detail = "";
-      try {
-        detail = (await response.text()).slice(0, 180);
-      } catch (_) {
-        detail = "";
-      }
-
-      failures.push(`${response.status} @ ${requestItem.url}${detail ? ` -> ${detail}` : ""}`);
-
-      if (response.status === 401 || response.status === 403) {
-        throw new Error(t("O LinkedIn recusou a consulta agora. Recarregue a página e tente de novo em alguns minutos.", "LinkedIn refused the request right now. Reload the page and try again in a few minutes."));
-      }
-      if (response.status === 429) {
-        throw new Error(t("Consultas demais em pouco tempo: o LinkedIn pediu uma pausa. Aguarde alguns minutos e tente de novo.", "Too many requests in a short time: LinkedIn asked for a pause. Wait a few minutes and try again."));
-      }
-    }
-
-    state.connectionStrategyKey = "";
-    state.connectionHeaderVariant = 0;
-
-    state.lastError = `network start=${start} count=${count}: ${failures.join(" | ")}`;
-    throw new Error(t(
-      "Não consegui ler suas conexões agora. Recarregue a página do LinkedIn e tente de novo; se continuar, use o botão de diagnóstico nas Ações rápidas.",
-      "I could not read your connections right now. Reload the LinkedIn page and try again; if it keeps happening, use the diagnostics button in Quick actions."
-    ));
-  }
-
-  async function runNetworkScanner() {
-    let start = 0;
-    const pageSize = 50;
-    const maxPages = 20;
-    let apiFallbackToDom = false;
-
-    updateStatus(`${t("Iniciando varredura (Rede) para", "Starting network scan for")}: ${state.targetArea}`);
-
-    if (state.voyagerBlocked) {
-      apiFallbackToDom = true;
-      updateStatus(t("A consulta direta não funcionou nesta sessão, então vou ler os perfis visíveis na página.", "The direct lookup did not work in this session, so I will read the profiles visible on the page."));
-      updateScanModeIndicator();
-    }
-
-    for (let page = 0; page < maxPages && !apiFallbackToDom; page += 1) {
+    if (response.ok) {
       let data = null;
       try {
-        data = await fetchLinkedinNetworking(start, pageSize);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes("400")) {
-          apiFallbackToDom = true;
-          state.voyagerBlocked = true;
-          updateStatus(t("A consulta direta não funcionou, então vou ler os perfis visíveis na página. Para melhores resultados, abra Minha rede > Conexões.", "The direct lookup did not work, so I will read the profiles visible on the page. For better results, open My Network > Connections."));
-          updateScanModeIndicator();
-          break;
-        }
-        throw error;
+        data = await response.json();
+      } catch (_) {
+        recordLastError(`direct-lookup ${endpoint.key} start=${start}: resposta ilegivel`);
+        return { ok: false, status: response.status };
       }
+      state.connectionStrategyKey = endpoint.key;
+      return { ok: true, status: response.status, data };
+    }
 
-      processNetworkingData(data);
-      renderResults();
-      updateProgress(page + 1, maxPages, t("Scanner de rede", "Network scanner"));
+    let detail = "";
+    try {
+      detail = (await response.text()).slice(0, 180);
+    } catch (_) {
+      detail = "";
+    }
+    recordLastError(
+      `direct-lookup ${endpoint.key} start=${start} count=${count}: HTTP ${response.status}${detail ? ` ${detail}` : ""}`
+    );
+    const decision = Shared
+      ? Shared.decideDirectLookupFailure(response.status)
+      : { stopDirectLookupForSession: [401, 403, 429].includes(response.status) };
+    if (decision.stopDirectLookupForSession) {
+      state.voyagerBlocked = true;
+    }
+    return { ok: false, status: response.status };
+  }
 
-      const fetchedCount = getConnectionNodes(data).length;
-      updateStatus(`${t("Escaneados", "Scanned")} ${state.scanned} ${t("perfis", "profiles")}. Matches: ${state.matches.length}.`);
-
-      if (fetchedCount < pageSize) {
-        break;
-      }
-
-      if (page === maxPages - 1) {
+  /**
+   * Complemento opcional: só quando a leitura da página rendeu pouco.
+   * Pagina com jitter e teto, deduplica com o que a página já deu e
+   * para em silêncio na primeira falha. Falha aqui nunca vira banner
+   * nem status de erro: a varredura conclui com a leitura da página.
+   */
+  async function tryDirectLookupComplement() {
+    const pageSeen = state.scannedProfileKeys.size;
+    const shouldTry = Shared
+      ? Shared.shouldTryDirectLookupComplement(pageSeen, DIRECT_LOOKUP_COMPLEMENT_THRESHOLD)
+      : pageSeen < DIRECT_LOOKUP_COMPLEMENT_THRESHOLD;
+    if (!shouldTry || state.voyagerBlocked) {
+      return;
+    }
+    const pageSize = 50;
+    const maxPages = Math.ceil(MAX_NETWORK_PROFILES / pageSize);
+    for (let page = 0; page < maxPages; page += 1) {
+      if (state.scannedProfileKeys.size >= MAX_NETWORK_PROFILES) {
         state.truncationNotice = t(
-          `Li as primeiras ${maxPages * pageSize} conexões e parei por segurança. Se sua rede é maior, parte dela ficou de fora desta varredura.`,
-          `I read the first ${maxPages * pageSize} connections and stopped for safety. If your network is larger, part of it was left out of this scan.`
+          `Li os primeiros ${MAX_NETWORK_PROFILES} perfis e parei por segurança. Se sua rede é maior, parte dela ficou de fora desta varredura.`,
+          `I read the first ${MAX_NETWORK_PROFILES} profiles and stopped for safety. If your network is larger, part of it was left out of this scan.`
         );
         break;
       }
-
-      start += pageSize;
-      // Pausa com variacao entre paginas: sem rajada contra o LinkedIn.
+      const result = await fetchLinkedinNetworking(page * pageSize, pageSize);
+      if (!result.ok) {
+        break;
+      }
+      state.directLookupUsed = true;
+      const fetchedCount = processNetworkingData(result.data);
+      if (fetchedCount === 0 && page === 0) {
+        recordLastError("direct-lookup: resposta sem perfis reconhecidos");
+      }
+      renderResults();
+      updateProgress(
+        Math.min(state.scanned, MAX_NETWORK_PROFILES),
+        MAX_NETWORK_PROFILES,
+        t("Completando a leitura", "Completing the reading"),
+        t("Perfis lidos", "Profiles read")
+      );
+      updateStatus(
+        `${t("Lendo seus perfis", "Reading your profiles")}... ${state.scanned} ${t("perfis lidos", "profiles read")}, ${state.matches.length} matches.`
+      );
+      if (fetchedCount < pageSize) {
+        break;
+      }
       await jitterSleep(1200, 1000);
     }
+  }
 
-    if (apiFallbackToDom) {
-      await runDomScanner();
+  async function runNetworkScanner() {
+    updateStatus(
+      `${t("Lendo os perfis da página para", "Reading the profiles on the page for")}: ${state.targetArea}`
+    );
+    updateScanModeIndicator();
+    // Caminho principal: leitura da página, com rolagem educada.
+    const domResult = await runDomScanner("Rede");
+    // Acelerador opcional, só se a página rendeu pouco. Invisível.
+    await tryDirectLookupComplement();
+    if (state.scanned === 0) {
+      throw new Error(t(
+        "Não consegui ler perfis nesta página. Recarregue o LinkedIn, confira se a lista de seguidores/conexões carregou e tente de novo; se continuar, use o botão de diagnóstico nas Ações rápidas.",
+        "I could not read any profiles on this page. Reload LinkedIn, check the followers/connections list loaded, and try again; if it keeps happening, use the diagnostics button in Quick actions."
+      ));
     }
+    return domResult;
   }
 
   function extractConnectionDegreeFromCard(card) {
@@ -1643,6 +1701,7 @@
   function collectProfilesFromRoot(root, options = {}) {
     const source = normalizeText(options.source || "Rede");
     const excludeOverlay = options.excludeOverlay !== false;
+    const trackSeen = options.trackSeen instanceof Set ? options.trackSeen : null;
     const anchors = [...root.querySelectorAll('a[href*="/in/"]')]
       .filter((anchor) => !excludeOverlay || !anchor.closest("#lns-overlay"));
     const results = [];
@@ -1712,6 +1771,9 @@
         : "";
       const fallbackAffinity = source === "Mercado" ? calculateScore(fullCardText, state.targetArea) : 0;
       const affinity = Math.max(baseAffinity, fallbackAffinity);
+      if (trackSeen) {
+        trackSeen.add(normalizeIdentifier(identifier));
+      }
       if (affinity <= 0) {
         continue;
       }
@@ -1778,7 +1840,7 @@
     });
 
     if (!response.ok) {
-      state.lastError = `market HTTP ${response.status}`;
+      recordLastError(`market HTTP ${response.status}`);
       throw new Error(t(
         "A busca no Mercado não respondeu agora. Aguarde um pouco, recarregue a página e tente de novo.",
         "The Market search did not answer right now. Wait a bit, reload the page, and try again."
@@ -1869,93 +1931,51 @@
   async function runMarketScanner() {
     const currentPath = String(window.location.pathname || "").replace(/\/+$/, "");
     const onPeopleSearchPage = currentPath === "/search/results/people";
-    if (onPeopleSearchPage) {
-      const maxPages = 14;
-      let noGrowth = 0;
-      let previousCount = state.matches.length;
+    const maxPages = onPeopleSearchPage ? 14 : 12;
+    let noGrowth = 0;
+    let previousCount = state.matches.length;
+    let fetchFailed = false;
 
-      const rowsFromCurrentDom = collectProfilesFromRoot(document, {
+    // Primeiro o que já está na tela: falha de rede depois não zera isto.
+    if (onPeopleSearchPage) {
+      const seenNow = new Set();
+      const rowsFromCurrentPage = collectProfilesFromRoot(document, {
         excludeOverlay: true,
         source: "Mercado",
+        trackSeen: seenNow,
       });
-      state.scanned += rowsFromCurrentDom.length;
-      rowsFromCurrentDom.forEach(upsertMatchRow);
+      noteScannedProfiles([...seenNow]);
+      rowsFromCurrentPage.forEach(upsertMatchRow);
       state.matches = [...state.matchIndex.values()];
       renderResults();
       updateProgress(0, maxPages, t("Mercado", "Market"));
-
-      for (let page = 1; page <= maxPages; page += 1) {
-        let payload = null;
-        try {
-          payload = await fetchMarketSearchPage(state.targetArea, page);
-        } catch (error) {
-          if (page === 1 && rowsFromCurrentDom.length === 0) {
-            throw error;
-          }
-          break;
-        }
-
-        const rowsFromDom = collectProfilesFromRoot(payload.doc, {
-          excludeOverlay: false,
-          source: "Mercado",
-        });
-        const rowsFromEmbedded = collectProfilesFromEmbeddedJson(payload.html);
-        const rows = [...rowsFromDom, ...rowsFromEmbedded];
-
-        state.scanned += rows.length;
-        rows.forEach(upsertMatchRow);
-        state.matches = [...state.matchIndex.values()];
-        renderResults();
-        updateProgress(page, maxPages, t("Mercado", "Market"));
-
-        const grown = state.matches.length > previousCount;
-        previousCount = state.matches.length;
-        noGrowth = grown ? 0 : (noGrowth + 1);
-
-        updateStatus(
-          `${t("Mercado", "Market")}: ${t("página", "page")} ${page}/${maxPages}. `
-          + `DOM ${t("atual", "current")} ${rowsFromCurrentDom.length} + ${t("página", "page")} ${rowsFromDom.length} + embedded ${rowsFromEmbedded.length}. `
-          + `${t("Escaneados", "Scanned")} ${state.scanned}. Matches ${state.matches.length}.`
-        );
-
-        if (rows.length === 0 || noGrowth >= 4) {
-          break;
-        }
-        if (page === maxPages) {
-          state.truncationNotice = t(
-            `Li ${maxPages} páginas de resultados e parei por segurança. Pode haver mais perfis além daqui; refine o nicho para ver os mais relevantes.`,
-            `I read ${maxPages} pages of results and stopped for safety. There may be more profiles beyond this; narrow the niche to see the most relevant ones.`
-          );
-        }
-
-        await jitterSleep(700, 600);
-      }
-      return;
     }
-
-    const maxPages = 12;
-    let noGrowth = 0;
-    let previousCount = state.matches.length;
 
     for (let page = 1; page <= maxPages; page += 1) {
       let payload = null;
       try {
         payload = await fetchMarketSearchPage(state.targetArea, page);
       } catch (error) {
-        if (page === 1) {
-          throw error;
-        }
+        fetchFailed = true;
+        recordLastError(`market page=${page}: ${error instanceof Error ? error.message : String(error)}`);
         break;
       }
 
-      const rowsFromDom = collectProfilesFromRoot(payload.doc, {
+      const seenPage = new Set();
+      const rowsFromPage = collectProfilesFromRoot(payload.doc, {
         excludeOverlay: false,
         source: "Mercado",
+        trackSeen: seenPage,
       });
       const rowsFromEmbedded = collectProfilesFromEmbeddedJson(payload.html);
-      const rows = [...rowsFromDom, ...rowsFromEmbedded];
+      const rows = Shared
+        ? Shared.mergeProfileRows(rowsFromPage, rowsFromEmbedded)
+        : [...rowsFromPage, ...rowsFromEmbedded];
 
-      state.scanned += rows.length;
+      noteScannedProfiles([
+        ...seenPage,
+        ...rows.map((row) => row.publicIdentifier || row.sourceIdentifier || row.name),
+      ]);
       rows.forEach(upsertMatchRow);
       state.matches = [...state.matchIndex.values()];
       renderResults();
@@ -1966,9 +1986,8 @@
       noGrowth = grown ? 0 : (noGrowth + 1);
 
       updateStatus(
-        `${t("Mercado", "Market")}: ${t("página", "page")} ${page}/${maxPages}. `
-        + `DOM ${rowsFromDom.length} + Embedded ${rowsFromEmbedded.length}. `
-        + `${t("Escaneados", "Scanned")} ${state.scanned}. Matches ${state.matches.length}.`
+        `${t("Mercado", "Market")}: ${t("página de resultados", "results page")} ${page}/${maxPages}. `
+        + `${state.scanned} ${t("perfis lidos", "profiles read")}. Matches ${state.matches.length}.`
       );
 
       if (rows.length === 0 || noGrowth >= 4) {
@@ -1981,7 +2000,24 @@
         );
       }
 
-      await jitterSleep(700, 600);
+      await jitterSleep(900, 700);
+    }
+
+    if (fetchFailed && state.scanned === 0 && onPeopleSearchPage) {
+      // Rede falhou e nada foi lido: lê a página atual rolando.
+      await runDomScanner("Mercado");
+    }
+    if (state.scanned === 0) {
+      throw new Error(t(
+        "A busca no Mercado não respondeu agora e não consegui ler perfis nesta página. Aguarde um pouco, recarregue a página e tente de novo.",
+        "The Market search did not answer right now and I could not read profiles on this page. Wait a bit, reload the page, and try again."
+      ));
+    }
+    if (fetchFailed) {
+      updateStatus(
+        `${t("Mercado", "Market")}: ${t("a busca parou de responder, mas mantive o que já tinha lido", "the search stopped answering, but I kept what I had already read")}. `
+        + `${state.scanned} ${t("perfis lidos", "profiles read")}. Matches ${state.matches.length}.`
+      );
     }
   }
 
@@ -2015,11 +2051,13 @@
     state.connectionStrategyKey = "";
     state.connectionHeaderVariant = 0;
     state.scanned = 0;
+    state.scannedProfileKeys = new Set();
+    state.directLookupUsed = false;
     state.runStats.newLeads = 0;
     state.runStats.repeatedLeads = 0;
     state.runStats.avgMs = 0;
     state.runStats.rate = 0;
-    updateProgress(0, 1, t("Preparando scanner...", "Preparing scanner..."));
+    updateProgress(0, 1, t("Preparando a leitura...", "Preparing the reading..."));
     state.scanStartedAt = Date.now();
     state.scanEndedAt = 0;
     refs.searchButton.disabled = true;
@@ -2028,6 +2066,7 @@
 
     state.truncationNotice = "";
     state.lastError = "";
+    persistDiagnostic().catch(() => {});
     updateNotice();
     try {
       const mode = state.sourceMode;
@@ -2061,12 +2100,17 @@
       updateNotice();
       maybeShowReviewPrompt();
       updateProgress(1, 1, t("Concluído", "Completed"));
+      persistDiagnostic().catch(() => {});
     } catch (error) {
       const message = error instanceof Error ? error.message : t("Algo deu errado na busca. Recarregue a página e tente de novo.", "Something went wrong with the search. Reload the page and try again.");
       if (!state.lastError) {
-        state.lastError = message;
+        recordLastError(message);
+      } else {
+        persistDiagnostic().catch(() => {});
       }
       updateStatus(message);
+      updateProgress(1, 1, t("Não concluído", "Not finished"));
+      updateNotice();
     } finally {
       state.loading = false;
       state.scanEndedAt = state.scanEndedAt || Date.now();
@@ -2083,9 +2127,15 @@
       state.runStats.rate = state.sessionStats.totalScanned > 0
         ? Math.round((state.sessionStats.totalMatches / state.sessionStats.totalScanned) * 100)
         : 0;
-      refs.searchButton.disabled = false;
-      refs.highlightButton.disabled = true;
-      refs.searchButton.textContent = getUiLabels().searchIdle;
+      if (refs.searchButton) {
+        refs.searchButton.disabled = false;
+      }
+      if (refs.highlightButton) {
+        refs.highlightButton.disabled = true;
+      }
+      if (refs.searchButton) {
+        refs.searchButton.textContent = getUiLabels().searchIdle;
+      }
       syncPageContextUi();
       renderResults();
     }
@@ -2749,7 +2799,7 @@
       target.scrollTo({ top: nextTop, behavior: "auto" });
     }
 
-    const jitter = 620 + Math.floor(Math.random() * 380);
+    const jitter = 900 + Math.floor(Math.random() * 700);
     await sleep(jitter);
     return true;
   }
@@ -2791,73 +2841,129 @@
     return "Perfil do LinkedIn";
   }
 
-  function collectProfilesFromDom() {
-    return collectProfilesFromRoot(document, { excludeOverlay: true, source: "Rede" });
+  function collectProfilesFromDom(source = "Rede", trackSeen = null) {
+    return collectProfilesFromRoot(document, {
+      excludeOverlay: true,
+      source,
+      trackSeen,
+    });
   }
 
-  async function runDomScanner() {
-    const maxScrollPasses = 34;
-    const maxNoGrowthPasses = 8;
+  /**
+   * Caminho principal da Rede (e reserva do Mercado): lê os cards da
+   * página ancorando em links de perfil, rolando com ritmo humano.
+   * Para quando não surgem perfis novos, no teto de perfis ou no teto
+   * de rolagens (com aviso de truncamento). Destrava a rolagem da
+   * página durante a leitura e restaura a posição ao final.
+   */
+  async function runDomScanner(source = "Rede") {
+    const maxScrollPasses = 80;
+    const maxNoGrowthPasses = 6;
     const scrollContainer = getBestScrollContainer();
-    let totalProfiles = 0;
-    let prevMatches = 0;
-    let prevDomIds = 0;
+    const usingWindow = !scrollContainer
+      || scrollContainer === document.documentElement
+      || scrollContainer === document.body
+      || scrollContainer === document.scrollingElement;
+    const initialScrollTop = usingWindow ? window.scrollY : scrollContainer.scrollTop;
+    const seenThisRun = new Set();
+    let prevSeenCount = 0;
     let noGrowth = 0;
     let bottomRetries = 0;
+    let passesDone = 0;
+    let stillGrowing = false;
 
-    for (let i = 0; i < maxScrollPasses; i += 1) {
-      const rows = collectProfilesFromDom();
-      totalProfiles += rows.length;
-      rows.forEach(upsertMatchRow);
-      state.matches = [...state.matchIndex.values()];
-      state.scanned = Math.max(state.scanned, state.matches.length);
-      renderResults();
-      updateProgress(i + 1, maxScrollPasses, t("Leitura da página", "Reading the page"));
+    unlockPageScroll();
+    try {
+      for (let i = 0; i < maxScrollPasses; i += 1) {
+        passesDone = i + 1;
+        const rows = collectProfilesFromDom(source, seenThisRun);
+        rows.forEach(upsertMatchRow);
+        state.matches = [...state.matchIndex.values()];
+        noteScannedProfiles([...seenThisRun]);
+        renderResults();
+        updateProgress(
+          Math.min(state.scanned, MAX_NETWORK_PROFILES),
+          MAX_NETWORK_PROFILES,
+          t("Leitura da página", "Reading the page"),
+          t("Perfis lidos", "Profiles read")
+        );
 
-      const domIds = countDomProfileIdentifiers();
-      const hasGrowth = state.matches.length > prevMatches || domIds > prevDomIds;
-      prevMatches = state.matches.length;
-      prevDomIds = domIds;
-      noGrowth = hasGrowth ? 0 : (noGrowth + 1);
+        stillGrowing = seenThisRun.size > prevSeenCount;
+        prevSeenCount = seenThisRun.size;
+        noGrowth = stillGrowing ? 0 : (noGrowth + 1);
 
-      updateStatus(
-        `${t("Leitura da página", "Reading the page")}: ${t("passe", "pass")} ${i + 1}/${maxScrollPasses}. `
-        + `${t("Perfis DOM", "DOM profiles")} ${domIds}. Matches ${state.matches.length}.`
-      );
+        updateStatus(
+          `${t("Lendo os perfis da página", "Reading the profiles on the page")}... `
+          + `${state.scanned} ${t("perfis lidos", "profiles read")}, ${state.matches.length} matches.`
+        );
 
-      const moved = await scrollOneStep(scrollContainer);
-      if (!moved) {
-        if (bottomRetries < 2) {
-          bottomRetries += 1;
-          await sleep(1200 + Math.floor(Math.random() * 600));
-          continue;
+        if (state.scanned >= MAX_NETWORK_PROFILES) {
+          break;
         }
         if (noGrowth >= maxNoGrowthPasses) {
           break;
         }
-        // Last recovery attempt: tiny upward nudge then continue.
-        try {
-          if (scrollContainer instanceof HTMLElement) {
-            scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop - 180);
-          } else {
-            window.scrollBy({ top: -180, behavior: "auto" });
+
+        const moved = await scrollOneStep(scrollContainer);
+        if (!moved) {
+          if (bottomRetries < 2) {
+            bottomRetries += 1;
+            await jitterSleep(1200, 600);
+            continue;
           }
-        } catch (_) {
-          // ignore recovery failures
+          break;
         }
-        await sleep(500);
-        continue;
+        bottomRetries = 0;
       }
-      bottomRetries = 0;
 
-      if (noGrowth >= maxNoGrowthPasses) {
-        break;
+      // Reserva: documento vivo rendeu zero, tenta o HTML da página.
+      if (seenThisRun.size === 0 && Shared?.extractProfilesFromHtml) {
+        try {
+          const fromHtml = Shared.extractProfilesFromHtml(
+            document.documentElement?.innerHTML || "",
+            state.targetArea,
+            source
+          );
+          fromHtml.rows.forEach(upsertMatchRow);
+          state.matches = [...state.matchIndex.values()];
+          noteScannedProfiles(fromHtml.rows.map((row) => row.publicIdentifier || row.sourceIdentifier));
+          renderResults();
+        } catch (_) {
+          // Reserva opcional: falha aqui não muda o resultado.
+        }
+      }
+    } finally {
+      try {
+        if (usingWindow) {
+          window.scrollTo({ top: initialScrollTop, behavior: "auto" });
+        } else if (scrollContainer) {
+          scrollContainer.scrollTo({ top: initialScrollTop, behavior: "auto" });
+        }
+      } catch (_) {
+        // Restaurar posição é cortesia, não requisito.
+      }
+      if (document.getElementById("lns-overlay")) {
+        lockPageScroll();
       }
     }
 
-    if (state.matches.length === 0 && totalProfiles > 0) {
-      updateStatus(`${t("Leitura da página concluída", "Page reading finished")}. ${totalProfiles} ${t("perfis lidos", "profiles read")}, 0 matches ${t("para", "for")} "${state.targetArea}".`);
+    const truncation = Shared
+      ? Shared.pageReadingTruncation({
+        profilesSeen: state.scanned,
+        maxProfiles: MAX_NETWORK_PROFILES,
+        scrollPasses: passesDone,
+        maxScrollPasses,
+        stillGrowing,
+      })
+      : { truncated: state.scanned >= MAX_NETWORK_PROFILES };
+    if (truncation.truncated && !state.truncationNotice) {
+      state.truncationNotice = t(
+        `Li ${state.scanned} perfis e parei por segurança. Se a lista é maior, parte dela ficou de fora desta varredura.`,
+        `I read ${state.scanned} profiles and stopped for safety. If the list is larger, part of it was left out of this scan.`
+      );
+      updateNotice();
     }
+    return { profilesSeen: seenThisRun.size, truncated: truncation.truncated };
   }
 
   function renderResults() {
@@ -3011,14 +3117,14 @@
     const lines = [
       "LinkedIn Networking Search - diagnostico",
       `versao: ${APP_VERSION || "?"}`,
-      `modo: ${state.sourceMode}`,
+      `modo: ${state.sourceMode} (leitura da pagina${state.directLookupUsed ? " + complemento" : ""})`,
       `pagina: ${getCurrentPageKind()}`,
       `idioma: ${isEnglishUi() ? "en" : "pt"}`,
       `escaneados: ${state.scanned}`,
       `matches: ${state.matches.length}`,
       `visiveis: ${getVisibleRows().length}`,
       `contatos com status/nota: ${Object.keys(state.contactMeta || {}).length}`,
-      `ultimo erro: ${state.lastError || "(nenhum)"}`,
+      `ultimo erro: ${(Shared ? Shared.sanitizeDiagnosticText(state.lastError) : state.lastError) || "(nenhum)"}`,
       `aviso: ${state.truncationNotice || "(nenhum)"}`,
       `navegador: ${navigator.userAgent}`,
       `quando: ${new Date().toISOString()}`,
@@ -3220,24 +3326,49 @@
         runScanner();
       }
     });
+    async function navigateKeepingPanel(mode, targetUrl) {
+      state.sourceMode = mode;
+      const typedNiche = normalizeText(refs.areaInput?.value || "");
+      if (typedNiche) {
+        state.targetArea = typedNiche;
+      }
+      updateScanModeIndicator();
+      if (window.location.href === targetUrl) {
+        syncPageContextUi();
+        return;
+      }
+      // Flag de uso único: o background reinjeta o painel ao chegar,
+      // já no modo certo. Sem flag, navegação manual não injeta nada.
+      try {
+        const storage = getStorageApi();
+        if (storage) {
+          await Promise.race([
+            new Promise((resolve) => {
+              storage.set({
+                [PENDING_REOPEN_STORAGE_KEY]: {
+                  mode,
+                  targetArea: state.targetArea,
+                  at: Date.now(),
+                },
+              }, () => resolve());
+            }),
+            sleep(800),
+          ]);
+        }
+        await saveUiPrefs();
+      } catch (_) {
+        // Se gravar falhar, navega mesmo assim; o ícone reabre o painel.
+      }
+      window.location.href = targetUrl;
+    }
     if (refs.goNetworkButton) {
       refs.goNetworkButton.addEventListener("click", () => {
-        state.sourceMode = "network";
-        saveUiPrefs().catch(() => {});
-        updateScanModeIndicator();
-        if (window.location.href !== TARGET_NETWORK_URL) {
-          window.location.href = TARGET_NETWORK_URL;
-        }
+        navigateKeepingPanel("network", TARGET_NETWORK_URL).catch(() => {});
       });
     }
     if (refs.goMarketButton) {
       refs.goMarketButton.addEventListener("click", () => {
-        state.sourceMode = "market";
-        saveUiPrefs().catch(() => {});
-        updateScanModeIndicator();
-        if (window.location.href !== TARGET_MARKET_URL) {
-          window.location.href = TARGET_MARKET_URL;
-        }
+        navigateKeepingPanel("market", TARGET_MARKET_URL).catch(() => {});
       });
     }
     if (refs.langSelect) {
@@ -3477,6 +3608,7 @@
         state.contactMeta = {};
       }),
       loadUiPrefs().catch(() => {}),
+      loadPersistedDiagnostic().catch(() => {}),
     ]).finally(() => {
         const effectiveLang = isEnglishUi() ? "en" : "pt";
         if (effectiveLang !== overlayLangAtCreate) {

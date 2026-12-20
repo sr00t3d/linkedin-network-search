@@ -306,6 +306,218 @@
     return { ok: true, error: "", contactMeta, count };
   }
 
+  /**
+   * Decisão de degradação da varredura Rede (inversão de dependência):
+   * a leitura da página é o caminho principal e sempre conclui;
+   * a consulta direta interna é só acelerador opcional. Qualquer falha
+   * dela é invisível (sem banner); 401/403/429 param as consultas
+   * diretas na sessão. Não depende de texto de mensagem de erro.
+   */
+  function decideDirectLookupFailure(status) {
+    const code = Number(status) || 0;
+    return {
+      showErrorToUser: false,
+      stopDirectLookupForSession: code === 401 || code === 403 || code === 429,
+      continueWithPageReading: true,
+    };
+  }
+
+  /** A consulta direta só complementa quando a página rendeu pouco. */
+  function shouldTryDirectLookupComplement(pageProfilesSeen, threshold) {
+    const seen = Math.max(0, Number(pageProfilesSeen) || 0);
+    const limit = Math.max(0, Number(threshold) || 0);
+    return seen < limit;
+  }
+
+  /**
+   * Truncamento da leitura da página: parou pelo teto de perfis ou
+   * pelo teto de rolagens ainda surgindo perfis novos.
+   */
+  function pageReadingTruncation(input) {
+    const seen = Math.max(0, Number(input?.profilesSeen) || 0);
+    const maxProfiles = Math.max(1, Number(input?.maxProfiles) || 1000);
+    const passes = Math.max(0, Number(input?.scrollPasses) || 0);
+    const maxPasses = Math.max(1, Number(input?.maxScrollPasses) || 1);
+    const stillGrowing = Boolean(input?.stillGrowing);
+    if (seen >= maxProfiles) {
+      return { truncated: true, reason: "profile-cap" };
+    }
+    if (passes >= maxPasses && stillGrowing) {
+      return { truncated: true, reason: "scroll-cap" };
+    }
+    return { truncated: false, reason: "" };
+  }
+
+  function profileRowKey(row) {
+    return normalizeIdentifier(
+      row?.publicIdentifier || row?.sourceIdentifier || row?.profileUrl || row?.name || ""
+    );
+  }
+
+  /**
+   * Deduplica linhas de fontes diferentes (página + consulta direta,
+   * ou página atual + resultados do Mercado), mantendo a de maior
+   * afinidade e preenchendo campos vazios com a outra fonte.
+   */
+  function mergeProfileRows(...lists) {
+    const byKey = new Map();
+    for (const list of lists) {
+      for (const row of Array.isArray(list) ? list : []) {
+        if (!row || typeof row !== "object") {
+          continue;
+        }
+        const key = profileRowKey(row);
+        if (!key) {
+          continue;
+        }
+        const current = byKey.get(key);
+        if (!current) {
+          byKey.set(key, { ...row });
+          continue;
+        }
+        const preferred = (Number(row.affinity) || 0) >= (Number(current.affinity) || 0)
+          ? row
+          : current;
+        const other = preferred === row ? current : row;
+        byKey.set(key, {
+          ...other,
+          ...preferred,
+          affinity: Math.max(Number(current.affinity) || 0, Number(row.affinity) || 0),
+          name: normalizeText(preferred.name || other.name || ""),
+          headline: normalizeText(preferred.headline || other.headline || ""),
+          publicIdentifier: normalizeText(preferred.publicIdentifier || other.publicIdentifier || ""),
+          sourceIdentifier: normalizeText(preferred.sourceIdentifier || other.sourceIdentifier || ""),
+          profileUrl: normalizeText(preferred.profileUrl || other.profileUrl || ""),
+          avatarUrl: normalizeText(preferred.avatarUrl || other.avatarUrl || ""),
+          degree: normalizeText(preferred.degree || other.degree || ""),
+        });
+      }
+    }
+    return [...byKey.values()];
+  }
+
+  function stripHtmlToLines(html) {
+    return String(html ?? "")
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|li|span|a|h\d)>/gi, "\n")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&nbsp;/g, " ")
+      .split("\n")
+      .map((line) => normalizeText(line.replace(/\s+/g, " ")))
+      .filter(Boolean);
+  }
+
+  const CARD_NOISE_LINE = /^(conectar|connect|mensagem|message|seguir|follow|seguindo|following|ver perfil|view profile|\d+(º|o|st|nd|rd)|1º|2º|3º)$/i;
+
+  /**
+   * Extração genérica de perfis de um HTML de página (fixture nos
+   * testes; reserva quando a leitura do documento vivo rende zero).
+   * Ancora em links /in/<id> e no texto do card, sem classe específica.
+   * Retorna só matches (afinidade > 0) e a contagem de perfis vistos.
+   */
+  function extractProfilesFromHtml(html, targetArea, source) {
+    const text = String(html ?? "");
+    const anchorRegex = /<a\b[^>]*href="([^"]*\/in\/([^"/?#]+)[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
+    const anchors = [];
+    let match = null;
+    while ((match = anchorRegex.exec(text)) !== null) {
+      anchors.push({
+        href: match[1],
+        identifier: normalizePublicIdentifier(decodeUriComponentSafe(match[2])),
+        anchorHtml: match[3],
+        index: match.index,
+        end: match.index + match[0].length,
+      });
+    }
+    const seen = new Set();
+    const rows = [];
+    for (let i = 0; i < anchors.length; i += 1) {
+      const anchor = anchors[i];
+      if (!anchor.identifier || seen.has(anchor.identifier)) {
+        continue;
+      }
+      seen.add(anchor.identifier);
+      const cardEnd = i + 1 < anchors.length ? anchors[i + 1].index : Math.min(text.length, anchor.end + 1200);
+      const cardHtml = text.slice(anchor.index, Math.min(cardEnd, anchor.end + 1200));
+      const lines = stripHtmlToLines(cardHtml);
+      const anchorLines = stripHtmlToLines(anchor.anchorHtml);
+      const name = anchorLines.find((line) => line.length >= 2 && !CARD_NOISE_LINE.test(line)) || lines[0] || "";
+      const headline = lines
+        .filter((line) => line !== name && !CARD_NOISE_LINE.test(line) && line.length >= 4)
+        .sort((a, b) => b.length - a.length)[0] || "";
+      const affinity = calculateScore(headline, targetArea);
+      if (affinity <= 0) {
+        continue;
+      }
+      const publicIdentifier = isLikelyPublicIdentifier(anchor.identifier) ? anchor.identifier : "";
+      rows.push({
+        name: name || "Perfil do LinkedIn",
+        headline: headline || "Sem headline",
+        publicIdentifier,
+        sourceIdentifier: anchor.identifier,
+        profileUrl: publicIdentifier
+          ? `https://www.linkedin.com/in/${encodeURIComponent(publicIdentifier)}/`
+          : "",
+        avatarUrl: "",
+        degree: "",
+        source: normalizeText(source || "Rede"),
+        affinity,
+      });
+    }
+    return { rows, profilesSeen: seen.size };
+  }
+
+  /**
+   * Diagnóstico persistível: nunca guarda dado de contato nem valor
+   * de parâmetro interno (memberIdentity, urn, ids longos).
+   */
+  function sanitizeDiagnosticText(value) {
+    return String(value ?? "")
+      .replace(/(memberIdentity=)[^&\s|]+/gi, "$1[removido]")
+      .replace(/(urn:li:[a-z]+:)[A-Za-z0-9_-]+/gi, "$1[removido]")
+      .replace(/\bACoA[A-Za-z0-9_-]{8,}\b/g, "[removido]")
+      .slice(0, 600);
+  }
+
+  function buildDiagnosticRecord(input) {
+    return {
+      version: normalizeText(input?.version || ""),
+      mode: input?.mode === "market" ? "market" : "network",
+      page: normalizeText(input?.page || ""),
+      scanned: Math.max(0, Number(input?.scanned) || 0),
+      matches: Math.max(0, Number(input?.matches) || 0),
+      lastError: sanitizeDiagnosticText(input?.lastError || ""),
+      at: normalizeText(input?.at || ""),
+    };
+  }
+
+  /**
+   * Flag de uso único para reabrir o painel após navegar pelos botões
+   * Ir para Rede/Mercado: válida por pouco tempo e só na página do
+   * modo pedido. Navegação manual sem flag nunca injeta painel.
+   */
+  function isPendingReopenValid(flag, nowMs, pageKind, maxAgeMs) {
+    if (!flag || typeof flag !== "object") {
+      return false;
+    }
+    const mode = flag.mode === "market" ? "market" : flag.mode === "network" ? "network" : "";
+    if (!mode || mode !== pageKind) {
+      return false;
+    }
+    const at = Number(flag.at) || 0;
+    const now = Number(nowMs) || 0;
+    const maxAge = Math.max(1000, Number(maxAgeMs) || 120000);
+    return at > 0 && now >= at && now - at <= maxAge;
+  }
+
+
   return {
     CONTACT_STATUS_ORDER,
     escapeHtml,
@@ -326,5 +538,14 @@
     nextRateLimitDelay,
     buildContactBackup,
     validateContactBackup,
+    decideDirectLookupFailure,
+    shouldTryDirectLookupComplement,
+    pageReadingTruncation,
+    profileRowKey,
+    mergeProfileRows,
+    extractProfilesFromHtml,
+    sanitizeDiagnosticText,
+    buildDiagnosticRecord,
+    isPendingReopenValid,
   };
 });

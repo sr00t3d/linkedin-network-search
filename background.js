@@ -3,6 +3,8 @@ const TARGET_MARKET_URL = "https://www.linkedin.com/search/results/people/?origi
 const TARGET_PATH = "/mynetwork/network-manager/people-follow/followers";
 const SEARCH_PEOPLE_PATH = "/search/results/people";
 const SOURCE_MODE_STORAGE_KEY = "lns_ui_prefs_v1";
+const PENDING_REOPEN_STORAGE_KEY = "lns_pending_reopen_v1";
+const PENDING_REOPEN_MAX_AGE_MS = 120000;
 const DEFAULT_TITLE = "LinkedIn Networking Search";
 const ERROR_TITLE = "LinkedIn Networking Search: não consegui abrir aqui. Recarregue a página do LinkedIn e clique de novo.";
 
@@ -169,6 +171,89 @@ function waitForTargetPageLoad(tabId, timeoutMs = 20000) {
     timeoutId = setTimeout(() => {
       finishReject(new Error("Timed out waiting for supported LinkedIn page."));
     }, timeoutMs);
+  });
+}
+
+
+function pageKindForUrl(rawUrl) {
+  if (!isLinkedInUrl(rawUrl)) {
+    return "";
+  }
+  try {
+    const path = new URL(rawUrl).pathname.replace(/\/+$/, "");
+    if (path === TARGET_PATH) {
+      return "network";
+    }
+    if (path === SEARCH_PEOPLE_PATH) {
+      return "market";
+    }
+  } catch (_) {
+    return "";
+  }
+  return "";
+}
+
+function storageGet(keys) {
+  return new Promise((resolve) => {
+    if (!chrome.storage?.local) {
+      resolve({});
+      return;
+    }
+    chrome.storage.local.get(keys, (result) => resolve(result || {}));
+  });
+}
+
+function storageRemove(keys) {
+  return new Promise((resolve) => {
+    if (!chrome.storage?.local) {
+      resolve();
+      return;
+    }
+    chrome.storage.local.remove(keys, () => resolve());
+  });
+}
+
+/**
+ * Reabre o painel depois de navegar pelos botões Ir para Rede/Mercado
+ * do próprio painel. A flag é de uso único, expira em 2 minutos e só
+ * vale na página do modo pedido: navegação manual do usuário, sem
+ * flag, nunca recebe injeção.
+ */
+async function maybeReopenPanel(tabId, tabUrl) {
+  const pageKind = pageKindForUrl(tabUrl);
+  if (!pageKind) {
+    return;
+  }
+  const payload = await storageGet([PENDING_REOPEN_STORAGE_KEY]);
+  const flag = payload?.[PENDING_REOPEN_STORAGE_KEY];
+  if (!flag || typeof flag !== "object") {
+    return;
+  }
+  const mode = flag.mode === "market" ? "market" : flag.mode === "network" ? "network" : "";
+  const at = Number(flag.at) || 0;
+  const fresh = at > 0 && Date.now() >= at && Date.now() - at <= PENDING_REOPEN_MAX_AGE_MS;
+  if (!mode || mode !== pageKind || !fresh) {
+    if (!fresh) {
+      await storageRemove([PENDING_REOPEN_STORAGE_KEY]);
+    }
+    return;
+  }
+  // Consome a flag ANTES de injetar: uso único mesmo se injetar falhar.
+  await storageRemove([PENDING_REOPEN_STORAGE_KEY]);
+  try {
+    await injectIntoTab(tabId);
+    await setActionFeedback(tabId, false);
+  } catch (_) {
+    await setActionFeedback(tabId, true);
+  }
+}
+
+if (chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.status !== "complete") {
+      return;
+    }
+    maybeReopenPanel(tabId, tab?.url || changeInfo.url || "").catch(() => {});
   });
 }
 
