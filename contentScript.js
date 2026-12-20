@@ -66,6 +66,14 @@
     requestTimestamps: [],
     pendingAutoScan: null,
     overlayReady: false,
+    stopRequested: false,
+    arrivalSeq: 0,
+    renderedRowKeys: new Set(),
+    lastProgressRenderAt: 0,
+    progressRenderTimer: null,
+    lastAnnouncedScanned: 0,
+    liveCounterTimer: null,
+    scanAbortController: null,
   };
   const scrollLockState = {
     locked: false,
@@ -589,11 +597,88 @@
     return "lns-score-low";
   }
 
-  function updateStatus(message) {
+  function updateStatus(message, options = {}) {
     state.lastStatus = message;
     if (refs.status) {
       refs.status.textContent = message;
     }
+    // Leitor de tela ouve marcos, não cada perfil: durante a
+    // varredura só anuncia quando options.announce vem ligado.
+    const announce = options.announce !== undefined ? options.announce : !state.loading;
+    if (announce && refs.liveStatus) {
+      refs.liveStatus.textContent = message;
+    }
+  }
+
+  function announceProgressMilestone() {
+    const should = Shared
+      ? Shared.shouldAnnounceScanProgress(state.lastAnnouncedScanned, state.scanned, state.matches.length)
+      : state.lastAnnouncedScanned === 0 && state.scanned > 0;
+    if (should) {
+      state.lastAnnouncedScanned = state.scanned;
+    }
+    return should;
+  }
+
+  function updateProgressStatus(message) {
+    updateStatus(message, { announce: announceProgressMilestone() });
+  }
+
+  // Contadores ao vivo na hora; a lista renderiza em lotes com
+  // throttle, só acrescentando linhas novas (ver renderResults).
+  function publishProgress() {
+    updateSummary();
+    const now = Date.now();
+    const due = Shared
+      ? Shared.shouldRenderProgressBatch(state.lastProgressRenderAt, now, { minIntervalMs: 600 })
+      : true;
+    if (due) {
+      state.lastProgressRenderAt = now;
+      renderResults({ incremental: true });
+      return;
+    }
+    if (!state.progressRenderTimer) {
+      state.progressRenderTimer = window.setTimeout(() => {
+        state.progressRenderTimer = null;
+        state.lastProgressRenderAt = Date.now();
+        if (state.loading) {
+          renderResults({ incremental: true });
+        }
+      }, 650);
+    }
+  }
+
+  function syncScanControls() {
+    if (refs.stopButton) {
+      refs.stopButton.hidden = !state.loading;
+      refs.stopButton.disabled = state.stopRequested;
+      refs.stopButton.textContent = state.stopRequested
+        ? t("Parando...", "Stopping...")
+        : t("Parar", "Stop");
+    }
+    if (refs.searchButton) {
+      refs.searchButton.textContent = state.loading
+        ? getUiLabels().searchBusy
+        : getUiLabels().searchIdle;
+    }
+  }
+
+  // Parar mantém tudo que já foi lido como resultado parcial válido.
+  function requestStopScan() {
+    if (!state.loading || state.stopRequested) {
+      return;
+    }
+    state.stopRequested = true;
+    try {
+      state.scanAbortController?.abort();
+    } catch (_) {
+      // Consulta em voo termina sozinha; os loops checam a flag.
+    }
+    syncScanControls();
+    updateStatus(
+      t("Parando a leitura... o que já foi lido fica como resultado.", "Stopping the reading... what was already read stays as your result."),
+      { announce: true }
+    );
   }
 
   function updateProgress(pagesRead, totalPages, label = "", unitLabel = "") {
@@ -715,6 +800,7 @@
   }
 
   function closeOverlay() {
+    requestStopScan();
     stopHunterObserver();
     unlockPageScroll();
     refs.overlay?.remove();
@@ -824,6 +910,16 @@
   }
 
   function getSortedMatches(items) {
+    if (Shared) {
+      // Durante a varredura: ordem de chegada, novos no fim, nada
+      // do que já está na tela se move. No fim/parada: ordenação
+      // escolhida (afinidade/nome).
+      return Shared.orderMatchesForDisplay(items, {
+        scanning: state.loading,
+        sortBy: state.sortBy,
+        sortDir: state.sortDir,
+      });
+    }
     const sorted = [...items];
     if (state.sortBy === "name") {
       sorted.sort((a, b) => {
@@ -1535,7 +1631,8 @@
         state.runStats.newLeads += 1;
         state.sessionStats.seenKeys.add(key);
       }
-      state.matchIndex.set(key, row);
+      state.arrivalSeq += 1;
+      state.matchIndex.set(key, { ...row, _seq: state.arrivalSeq });
       return;
     }
 
@@ -1543,6 +1640,7 @@
     const merged = {
       ...current,
       ...preferred,
+      _seq: Number(current._seq) || 0,
       source: mergeSourceLabel(current.source, row.source),
       degree: normalizeText(current.degree || row.degree || ""),
       affinity: Math.max(Number(current.affinity || 0), Number(row.affinity || 0)),
@@ -1605,6 +1703,7 @@
       response = await fetch(endpoint.url, {
         method: "GET",
         credentials: "include",
+        signal: state.scanAbortController?.signal,
         headers: {
           "csrf-token": csrfToken,
           "x-restli-protocol-version": "2.0.0",
@@ -1664,6 +1763,9 @@
     const pageSize = 50;
     const maxPages = Math.ceil(MAX_NETWORK_PROFILES / pageSize);
     for (let page = 0; page < maxPages; page += 1) {
+      if (state.stopRequested) {
+        break;
+      }
       if (state.scannedProfileKeys.size >= MAX_NETWORK_PROFILES) {
         state.truncationNotice = t(
           `Li os primeiros ${MAX_NETWORK_PROFILES} perfis e parei por segurança. Se sua rede é maior, parte dela ficou de fora desta varredura.`,
@@ -1680,15 +1782,15 @@
       if (fetchedCount === 0 && page === 0) {
         recordLastError("direct-lookup: resposta sem perfis reconhecidos");
       }
-      renderResults();
+      publishProgress();
       updateProgress(
         Math.min(state.scanned, MAX_NETWORK_PROFILES),
         MAX_NETWORK_PROFILES,
         t("Completando a leitura", "Completing the reading"),
         t("Perfis lidos", "Profiles read")
       );
-      updateStatus(
-        `${t("Lendo seus perfis", "Reading your profiles")}... ${state.scanned} ${t("perfis lidos", "profiles read")}, ${state.matches.length} matches.`
+      updateProgressStatus(
+        `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${state.matches.length} matches ${t("até agora", "so far")}.`
       );
       if (fetchedCount < pageSize) {
         break;
@@ -1702,6 +1804,9 @@
   async function waitForProfileCards(timeoutMs = 9000) {
     const startedAt = Date.now();
     while (Date.now() - startedAt < timeoutMs) {
+      if (state.stopRequested) {
+        return false;
+      }
       if (countDomProfileIdentifiers() > 0) {
         return true;
       }
@@ -1711,16 +1816,22 @@
   }
 
   async function runNetworkScanner() {
-    updateStatus(
-      `${t("Lendo os perfis da página para", "Reading the profiles on the page for")}: ${state.targetArea}`
+    // Painel já está aberto; a página pode ainda estar carregando.
+    // Os primeiros perfis são os cards já na tela, antes de rolar.
+    updateProgressStatus(
+      countDomProfileIdentifiers() > 0
+        ? `${t("Lendo perfis", "Reading profiles")}... ${t("resultados aparecem conforme leio", "results appear as I read")}.`
+        : t("Carregando a página e lendo perfis... resultados aparecem conforme leio.", "Loading the page and reading profiles... results appear as I read.")
     );
     updateScanModeIndicator();
     await waitForProfileCards();
     // Caminho principal: leitura da página, com rolagem educada.
     const domResult = await runDomScanner("Rede");
     // Acelerador opcional, só se a página rendeu pouco. Invisível.
-    await tryDirectLookupComplement();
-    if (state.scanned === 0) {
+    if (!state.stopRequested) {
+      await tryDirectLookupComplement();
+    }
+    if (state.scanned === 0 && !state.stopRequested) {
       throw new Error(t(
         "Não consegui ler perfis nesta página. Recarregue o LinkedIn, confira se a lista de seguidores/conexões carregou e tente de novo; se continuar, use o botão de diagnóstico nas Ações rápidas.",
         "I could not read any profiles on this page. Reload LinkedIn, check the followers/connections list loaded, and try again; if it keeps happening, use the diagnostics button in Quick actions."
@@ -1887,6 +1998,7 @@
     const response = await fetch(url, {
       method: "GET",
       credentials: "include",
+      signal: state.scanAbortController?.signal,
       headers: {
         accept: "text/html,application/xhtml+xml",
       },
@@ -2024,15 +2136,24 @@
       noteScannedProfiles([...seenNow]);
       rowsFromCurrentPage.forEach(upsertMatchRow);
       state.matches = [...state.matchIndex.values()];
-      renderResults();
+      publishProgress();
       updateProgress(0, maxPages, t("Mercado", "Market"));
+      updateProgressStatus(
+        `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${state.matches.length} matches ${t("até agora", "so far")}.`
+      );
     }
 
     for (let page = 1; page <= maxPages; page += 1) {
+      if (state.stopRequested) {
+        break;
+      }
       let payload = null;
       try {
         payload = await fetchMarketSearchPage(state.targetArea, page);
       } catch (error) {
+        if (state.stopRequested) {
+          break;
+        }
         fetchFailed = true;
         recordLastError(`market page=${page}: ${error instanceof Error ? error.message : String(error)}`);
         break;
@@ -2055,16 +2176,16 @@
       ]);
       rows.forEach(upsertMatchRow);
       state.matches = [...state.matchIndex.values()];
-      renderResults();
+      publishProgress();
       updateProgress(page, maxPages, t("Mercado", "Market"));
 
       const grown = state.matches.length > previousCount;
       previousCount = state.matches.length;
       noGrowth = grown ? 0 : (noGrowth + 1);
 
-      updateStatus(
-        `${t("Mercado", "Market")}: ${t("página de resultados", "results page")} ${page}/${maxPages}. `
-        + `${state.scanned} ${t("perfis lidos", "profiles read")}. Matches ${state.matches.length}.`
+      updateProgressStatus(
+        `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${state.matches.length} matches ${t("até agora", "so far")} `
+        + `(${t("página", "page")} ${page}/${maxPages}).`
       );
 
       if (rows.length === 0 || noGrowth >= 4) {
@@ -2080,17 +2201,17 @@
       await jitterSleep(900, 700);
     }
 
-    if (fetchFailed && state.scanned === 0 && onPeopleSearchPage) {
+    if (fetchFailed && state.scanned === 0 && onPeopleSearchPage && !state.stopRequested) {
       // Rede falhou e nada foi lido: lê a página atual rolando.
       await runDomScanner("Mercado");
     }
-    if (state.scanned === 0) {
+    if (state.scanned === 0 && !state.stopRequested) {
       throw new Error(t(
         "A busca no Mercado não respondeu agora e não consegui ler perfis nesta página. Aguarde um pouco, recarregue a página e tente de novo.",
         "The Market search did not answer right now and I could not read profiles on this page. Wait a bit, reload the page, and try again."
       ));
     }
-    if (fetchFailed) {
+    if (fetchFailed && !state.stopRequested) {
       updateStatus(
         `${t("Mercado", "Market")}: ${t("a busca parou de responder, mas mantive o que já tinha lido", "the search stopped answering, but I kept what I had already read")}. `
         + `${state.scanned} ${t("perfis lidos", "profiles read")}. Matches ${state.matches.length}.`
@@ -2122,6 +2243,12 @@
     }
 
     state.loading = true;
+    state.stopRequested = false;
+    state.arrivalSeq = 0;
+    state.renderedRowKeys = new Set();
+    state.lastProgressRenderAt = 0;
+    state.lastAnnouncedScanned = 0;
+    state.scanAbortController = typeof AbortController !== "undefined" ? new AbortController() : null;
     state.matches = [];
     state.matchIndex = new Map();
     state.highlightedCount = 0;
@@ -2134,12 +2261,22 @@
     state.runStats.repeatedLeads = 0;
     state.runStats.avgMs = 0;
     state.runStats.rate = 0;
-    updateProgress(0, 1, t("Preparando a leitura...", "Preparing the reading..."));
+    updateProgress(0, 1, t("Lendo perfis...", "Reading profiles..."));
     state.scanStartedAt = Date.now();
     state.scanEndedAt = 0;
     refs.searchButton.disabled = true;
     refs.highlightButton.disabled = true;
-    refs.searchButton.textContent = getUiLabels().searchBusy;
+    syncScanControls();
+    renderResults();
+    // Tempo/contadores vivos mesmo entre um lote e outro.
+    if (state.liveCounterTimer) {
+      window.clearInterval(state.liveCounterTimer);
+    }
+    state.liveCounterTimer = window.setInterval(() => {
+      if (state.loading) {
+        updateSummary();
+      }
+    }, 1000);
 
     state.truncationNotice = "";
     state.lastError = "";
@@ -2147,7 +2284,11 @@
     updateNotice();
     try {
       const mode = state.sourceMode;
-      updateStatus(`${t("Iniciando varredura", "Starting scan")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}) ${t("para", "for")}: ${state.targetArea}`);
+      updateStatus(
+        `${t("Lendo perfis", "Reading profiles")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}) ${t("para", "for")}: ${state.targetArea}. `
+        + t("Resultados aparecem conforme leio; você pode parar quando quiser.", "Results appear as I read; you can stop whenever you like."),
+        { announce: true }
+      );
       if (mode === "network") {
         await runNetworkScanner();
       } else {
@@ -2155,14 +2296,23 @@
       }
 
       state.scanEndedAt = Date.now();
-      state.hasScanned = true;
-      if (state.matches.length > 0) {
+      const outcome = Shared
+        ? Shared.scanOutcome({ stopped: state.stopRequested, scanned: state.scanned, matches: state.matches.length })
+        : { stopped: state.stopRequested, completed: !state.stopRequested && state.scanned > 0, shouldPromptReview: !state.stopRequested && state.matches.length > 0 };
+      state.hasScanned = outcome.hasResult || state.hasScanned;
+      if (outcome.completed && state.matches.length > 0) {
         state.completedScans += 1;
         saveUiPrefs().catch(() => {});
       }
 
       const noticeSuffix = state.truncationNotice ? ` ${state.truncationNotice}` : "";
-      if (state.matches.length === 0) {
+      if (outcome.stopped) {
+        updateStatus(
+          `${t("Parado por você", "Stopped by you")}: ${state.scanned} ${t("perfis lidos", "profiles read")}, ${state.matches.length} matches — `
+          + t("resultado parcial, já pode usar, organizar e exportar.", "partial result, ready to use, organize, and export."),
+          { announce: true }
+        );
+      } else if (state.matches.length === 0) {
         updateStatus(
           `${t("Nenhum match encontrado para", "No matches found for")} "${state.targetArea}". `
           + t("Tente um termo mais amplo ou tire alguma exclusão (-termo).", "Try a broader term or remove an exclusion (-term).")
@@ -2175,8 +2325,14 @@
         );
       }
       updateNotice();
-      maybeShowReviewPrompt();
-      updateProgress(1, 1, t("Concluído", "Completed"));
+      if (outcome.shouldPromptReview) {
+        maybeShowReviewPrompt();
+      }
+      updateProgress(
+        1,
+        1,
+        outcome.stopped ? t("Parado por você", "Stopped by you") : t("Concluído", "Completed")
+      );
       persistDiagnostic().catch(() => {});
     } catch (error) {
       const message = error instanceof Error ? error.message : t("Algo deu errado na busca. Recarregue a página e tente de novo.", "Something went wrong with the search. Reload the page and try again.");
@@ -2190,6 +2346,15 @@
       updateNotice();
     } finally {
       state.loading = false;
+      state.scanAbortController = null;
+      if (state.liveCounterTimer) {
+        window.clearInterval(state.liveCounterTimer);
+        state.liveCounterTimer = null;
+      }
+      if (state.progressRenderTimer) {
+        window.clearTimeout(state.progressRenderTimer);
+        state.progressRenderTimer = null;
+      }
       state.scanEndedAt = state.scanEndedAt || Date.now();
       const elapsedMs = Math.max(0, state.scanEndedAt - (state.scanStartedAt || state.scanEndedAt));
       state.sessionStats.runs += 1;
@@ -2210,11 +2375,12 @@
       if (refs.highlightButton) {
         refs.highlightButton.disabled = true;
       }
-      if (refs.searchButton) {
-        refs.searchButton.textContent = getUiLabels().searchIdle;
-      }
+      syncScanControls();
       syncPageContextUi();
+      // Fim ou parada: ordenação final por afinidade/nome.
       renderResults();
+      // Troca de modo pedida durante a varredura dispara agora.
+      maybeAutoScan();
     }
   }
 
@@ -2367,7 +2533,22 @@
   }
 
   function sleep(ms) {
-    return new Promise((resolve) => window.setTimeout(resolve, ms));
+    // Durante a varredura, dorme em fatias para o Parar responder
+    // na hora em vez de esperar a pausa inteira acabar.
+    if (!state.loading) {
+      return new Promise((resolve) => window.setTimeout(resolve, ms));
+    }
+    return new Promise((resolve) => {
+      const startedAt = Date.now();
+      const tick = () => {
+        if (state.stopRequested || Date.now() - startedAt >= ms) {
+          resolve();
+          return;
+        }
+        window.setTimeout(tick, Math.min(100, ms));
+      };
+      tick();
+    });
   }
 
   function jitterSleep(baseMs, spreadMs) {
@@ -2963,12 +3144,15 @@
     unlockPageScroll();
     try {
       for (let i = 0; i < maxScrollPasses; i += 1) {
+        if (state.stopRequested) {
+          break;
+        }
         passesDone = i + 1;
         const rows = collectProfilesFromDom(source, seenThisRun);
         rows.forEach(upsertMatchRow);
         state.matches = [...state.matchIndex.values()];
         noteScannedProfiles([...seenThisRun]);
-        renderResults();
+        publishProgress();
         updateProgress(
           Math.min(state.scanned, MAX_NETWORK_PROFILES),
           MAX_NETWORK_PROFILES,
@@ -2980,9 +3164,8 @@
         prevSeenCount = seenThisRun.size;
         noGrowth = stillGrowing ? 0 : (noGrowth + 1);
 
-        updateStatus(
-          `${t("Lendo os perfis da página", "Reading the profiles on the page")}... `
-          + `${state.scanned} ${t("perfis lidos", "profiles read")}, ${state.matches.length} matches.`
+        updateProgressStatus(
+          `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${state.matches.length} matches ${t("até agora", "so far")}.`
         );
 
         if (state.scanned >= MAX_NETWORK_PROFILES) {
@@ -3005,7 +3188,7 @@
       }
 
       // Reserva: documento vivo rendeu zero, tenta o HTML da página.
-      if (seenThisRun.size === 0 && Shared?.extractProfilesFromHtml) {
+      if (seenThisRun.size === 0 && !state.stopRequested && Shared?.extractProfilesFromHtml) {
         try {
           const fromHtml = Shared.extractProfilesFromHtml(
             document.documentElement?.innerHTML || "",
@@ -3015,7 +3198,7 @@
           fromHtml.rows.forEach(upsertMatchRow);
           state.matches = [...state.matchIndex.values()];
           noteScannedProfiles(fromHtml.rows.map((row) => row.publicIdentifier || row.sourceIdentifier));
-          renderResults();
+          publishProgress();
         } catch (_) {
           // Reserva opcional: falha aqui não muda o resultado.
         }
@@ -3044,7 +3227,7 @@
         stillGrowing,
       })
       : { truncated: state.scanned >= MAX_NETWORK_PROFILES };
-    if (truncation.truncated && !state.truncationNotice) {
+    if (truncation.truncated && !state.stopRequested && !state.truncationNotice) {
       state.truncationNotice = t(
         `Li ${state.scanned} perfis e parei por segurança. Se a lista é maior, parte dela ficou de fora desta varredura.`,
         `I read ${state.scanned} profiles and stopped for safety. If the list is larger, part of it was left out of this scan.`
@@ -3054,75 +3237,119 @@
     return { profilesSeen: seenThisRun.size, truncated: truncation.truncated };
   }
 
-  function renderResults() {
+  function buildRowHtml(row) {
+
+    const profilePath = getSafeProfilePath(row);
+    const displayName = getDisplayNameForRow(row);
+    const identifierLabel = row.publicIdentifier || row.sourceIdentifier || "perfil-via-busca";
+    const sourceLabel = row.source === "Mercado"
+      ? t("Mercado", "Market")
+      : row.source === "Ambos"
+        ? t("Ambos", "Both")
+        : t("Rede", "Network");
+    const degreeLabel = normalizeText(row.degree || "");
+    const meta = getMetaForRow(row);
+    const statusLabel = getStatusLabel(meta.status);
+    const noteLabel = meta.note ? t("Editar nota", "Edit note") : t("Nota", "Note");
+    return `
+      <article class="lns-row">
+        <div class="lns-row-top">
+          <div class="lns-avatar-wrap">
+            <div class="lns-avatar-fallback" aria-hidden="true">${escapeHtml(getInitials(displayName))}</div>
+            ${row.avatarUrl && (!Shared || Shared.isSafeAvatarUrl(row.avatarUrl))
+              ? `<img class="lns-avatar" src="${escapeHtml(row.avatarUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
+              : ""}
+          </div>
+          <div class="lns-main">
+            <a class="lns-name" href="${profilePath}" target="_blank" rel="noopener noreferrer">${escapeHtml(displayName)}</a>
+            <div class="lns-headline">${escapeHtml(row.headline)}</div>
+          </div>
+          <div class="lns-score ${scoreClass(row.affinity)}">${t("Afinidade", "Affinity")} ${row.affinity}%</div>
+        </div>
+        <div class="lns-row-bottom">
+          <div class="lns-identifier">
+            ${escapeHtml(identifierLabel)}
+            <span class="lns-source-pill">${escapeHtml(sourceLabel)}</span>
+            ${degreeLabel ? `<span class="lns-source-pill">${escapeHtml(degreeLabel)}</span>` : ""}
+            <span class="lns-status-pill" data-status="${escapeHtml(meta.status)}">${escapeHtml(statusLabel)}</span>
+          </div>
+          <div class="lns-actions">
+            <a class="lns-btn lns-btn-row" href="${profilePath}" target="_blank" rel="noopener noreferrer"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14L21 3"/><path d="M21 3h-7"/><path d="M21 3v7"/><path d="M14 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg><span>${t("Perfil", "Profile")}</span></a>
+            <button class="lns-btn lns-btn-row" type="button" data-cycle-status="${escapeHtml(meta.key)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.5-6.4"/><path d="M21 4v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.4"/><path d="M3 20v-5h5"/></svg><span>${t("Status", "Status")}</span></button>
+            <button class="lns-btn lns-btn-row" type="button" data-edit-note="${escapeHtml(meta.key)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>${noteLabel}</span></button>
+            <button class="lns-btn lns-btn-row" type="button" data-copy-link="${escapeHtml(profilePath)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>${t("Copiar", "Copy")}</span></button>
+          </div>
+        </div>
+        ${meta.note ? `<div class="lns-note">${escapeHtml(meta.note)}</div>` : ""}
+      </article>
+    `;
+  }
+
+  /**
+   * Renderização: durante a varredura é incremental — só acrescenta
+   * linhas novas no fim, sem tocar nas já exibidas (rolagem da
+   * lista, foco e interação com status/nota ficam intactos; nota
+   * aberta é diálogo fora da lista e o mini-CRM salva na hora).
+   * Fora da varredura (fim, parada, filtro, ordenação) é completa,
+   * preservando rolagem e foco, já na ordenação final.
+   */
+  function renderResults(options = {}) {
+    if (!refs.list) {
+      return;
+    }
     const sorted = getSortedMatches(getFilteredMatches());
     updateSummary();
 
+    if (options.incremental && state.loading) {
+      const fresh = sorted.filter((row) => !state.renderedRowKeys.has(buildProfileKey(row)));
+      if (fresh.length === 0) {
+        return;
+      }
+      refs.list.querySelector(".lns-empty")?.remove();
+      fresh.forEach((row) => state.renderedRowKeys.add(buildProfileKey(row)));
+      refs.list.insertAdjacentHTML("beforeend", fresh.map(buildRowHtml).join(""));
+      enrichVisibleNamesIfNeeded(fresh).catch(() => {});
+      return;
+    }
+
+    const previousScrollTop = refs.list.scrollTop;
+    const active = document.activeElement;
+    const focusAction = active && refs.list.contains(active)
+      ? ["data-cycle-status", "data-edit-note", "data-copy-link"]
+        .map((attr) => [attr, active.getAttribute?.(attr)])
+        .find(([, value]) => value)
+      : null;
+
     if (sorted.length === 0) {
-      const emptySubtitle = state.hasScanned
-        ? t("Nada bateu com esse nicho. Tente um termo mais amplo, outra alternativa com vírgula ou tire alguma exclusão.", "Nothing matched this niche. Try a broader term, another comma alternative, or remove an exclusion.")
-        : t("Digite um nicho aqui em cima e clique em Buscar. Ex.: devops, sre -junior", "Type a niche above and click Search. E.g., devops, sre -junior");
+      state.renderedRowKeys = new Set();
+      const emptySubtitle = state.loading
+        ? t("Lendo perfis... os primeiros resultados aparecem aqui conforme leio. Você pode parar quando quiser.", "Reading profiles... the first results appear here as I read. You can stop whenever you like.")
+        : state.hasScanned
+          ? t("Nada bateu com esse nicho. Tente um termo mais amplo, outra alternativa com vírgula ou tire alguma exclusão.", "Nothing matched this niche. Try a broader term, another comma alternative, or remove an exclusion.")
+          : t("Digite um nicho aqui em cima e clique em Buscar. Ex.: devops, sre -junior", "Type a niche above and click Search. E.g., devops, sre -junior");
       refs.list.innerHTML = `
-        <div class="lns-empty" role="status" aria-live="polite">
+        <div class="lns-empty">
           <svg class="lns-empty-ico" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="11" cy="11" r="7"></circle>
             <path d="M21 21l-4.3-4.3"></path>
             <path d="M8.5 11h5"></path>
           </svg>
-          <div class="lns-empty-title">${t("Sem resultados no momento", "No results right now")}</div>
+          <div class="lns-empty-title">${state.loading ? t("Lendo perfis...", "Reading profiles...") : t("Sem resultados no momento", "No results right now")}</div>
           <div class="lns-empty-subtitle">${emptySubtitle}</div>
         </div>
       `;
       return;
     }
 
-    refs.list.innerHTML = sorted.map((row) => {
-      const profilePath = getSafeProfilePath(row);
-      const displayName = getDisplayNameForRow(row);
-      const identifierLabel = row.publicIdentifier || row.sourceIdentifier || "perfil-via-busca";
-      const sourceLabel = row.source === "Mercado"
-        ? t("Mercado", "Market")
-        : row.source === "Ambos"
-          ? t("Ambos", "Both")
-          : t("Rede", "Network");
-      const degreeLabel = normalizeText(row.degree || "");
-      const meta = getMetaForRow(row);
-      const statusLabel = getStatusLabel(meta.status);
-      const noteLabel = meta.note ? t("Editar nota", "Edit note") : t("Nota", "Note");
-      return `
-        <article class="lns-row">
-          <div class="lns-row-top">
-            <div class="lns-avatar-wrap">
-              <div class="lns-avatar-fallback" aria-hidden="true">${escapeHtml(getInitials(displayName))}</div>
-              ${row.avatarUrl && (!Shared || Shared.isSafeAvatarUrl(row.avatarUrl))
-                ? `<img class="lns-avatar" src="${escapeHtml(row.avatarUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
-                : ""}
-            </div>
-            <div class="lns-main">
-              <a class="lns-name" href="${profilePath}" target="_blank" rel="noopener noreferrer">${escapeHtml(displayName)}</a>
-              <div class="lns-headline">${escapeHtml(row.headline)}</div>
-            </div>
-            <div class="lns-score ${scoreClass(row.affinity)}">${t("Afinidade", "Affinity")} ${row.affinity}%</div>
-          </div>
-          <div class="lns-row-bottom">
-            <div class="lns-identifier">
-              ${escapeHtml(identifierLabel)}
-              <span class="lns-source-pill">${escapeHtml(sourceLabel)}</span>
-              ${degreeLabel ? `<span class="lns-source-pill">${escapeHtml(degreeLabel)}</span>` : ""}
-              <span class="lns-status-pill" data-status="${escapeHtml(meta.status)}">${escapeHtml(statusLabel)}</span>
-            </div>
-            <div class="lns-actions">
-              <a class="lns-btn lns-btn-row" href="${profilePath}" target="_blank" rel="noopener noreferrer"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14L21 3"/><path d="M21 3h-7"/><path d="M21 3v7"/><path d="M14 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg><span>${t("Perfil", "Profile")}</span></a>
-              <button class="lns-btn lns-btn-row" type="button" data-cycle-status="${escapeHtml(meta.key)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.5-6.4"/><path d="M21 4v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.4"/><path d="M3 20v-5h5"/></svg><span>${t("Status", "Status")}</span></button>
-              <button class="lns-btn lns-btn-row" type="button" data-edit-note="${escapeHtml(meta.key)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>${noteLabel}</span></button>
-              <button class="lns-btn lns-btn-row" type="button" data-copy-link="${escapeHtml(profilePath)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>${t("Copiar", "Copy")}</span></button>
-            </div>
-          </div>
-          ${meta.note ? `<div class="lns-note">${escapeHtml(meta.note)}</div>` : ""}
-        </article>
-      `;
-    }).join("");
-
+    state.renderedRowKeys = new Set(sorted.map((row) => buildProfileKey(row)));
+    refs.list.innerHTML = sorted.map(buildRowHtml).join("");
+    refs.list.scrollTop = previousScrollTop;
+    if (focusAction) {
+      const [attr, value] = focusAction;
+      const restored = [...refs.list.querySelectorAll(`[${attr}]`)]
+        .find((el) => el.getAttribute(attr) === value);
+      restored?.focus({ preventScroll: true });
+    }
     enrichVisibleNamesIfNeeded(sorted).catch(() => {});
   }
 
@@ -3259,6 +3486,7 @@
             <div class="lns-status-wrap lns-status-inline">
               <span id="lns-mode" class="lns-mode-pill"></span>
               <div id="lns-status" class="lns-status"></div>
+              <div id="lns-live-status" class="lns-visually-hidden" role="status" aria-live="polite"></div>
             </div>
             <label class="lns-lang-switch" for="lns-lang-select">
               <span>${t("Idioma", "Language")}</span>
@@ -3271,6 +3499,7 @@
           <div class="lns-search-container">
             <input type="text" id="lns-area-input" placeholder="${t("Ex.: devops, sre -junior", "E.g., devops, sre -junior")}" />
             <button id="lns-search-btn" class="lns-btn lns-btn-primary" type="button">${t("Buscar Network", "Search Network")}</button>
+            <button id="lns-stop-btn" class="lns-btn lns-btn-stop" type="button" hidden>${t("Parar", "Stop")}</button>
             <details class="lns-quick-actions">
               <summary class="lns-btn">${t("Ações rápidas", "Quick actions")}</summary>
               <div class="lns-quick-panel">
@@ -3294,7 +3523,7 @@
           <div id="lns-onboarding" class="lns-banner" hidden>
             <div class="lns-banner-text">
               <strong>${t("Como usar", "How to use")}</strong>
-              <span>${t("1) Escolha Rede (suas conexões) ou Mercado (busca de pessoas). 2) Digite o nicho, ex.: devops, sre -junior. 3) Clique em Buscar e organize com status, nota e exportação. Tudo fica só no seu navegador.", "1) Pick Network (your connections) or Market (people search). 2) Type the niche, e.g., devops, sre -junior. 3) Click Search and organize with status, notes, and export. Everything stays in your browser.")}</span>
+              <span>${t("1) Escolha Rede (suas conexões) ou Mercado (busca de pessoas). 2) Digite o nicho, ex.: devops, sre -junior. 3) Clique em Buscar: os resultados aparecem conforme leio, e você pode parar quando quiser e ficar com o que já apareceu. Organize com status, nota e exportação. Tudo fica só no seu navegador.", "1) Pick Network (your connections) or Market (people search). 2) Type the niche, e.g., devops, sre -junior. 3) Click Search: results appear as I read, and you can stop whenever you like and keep what already showed up. Organize with status, notes, and export. Everything stays in your browser.")}</span>
             </div>
             <button id="lns-onboarding-dismiss" class="lns-btn" type="button">${t("Entendi", "Got it")}</button>
           </div>
@@ -3358,6 +3587,7 @@
     refs.overlay = overlay;
     refs.areaInput = overlay.querySelector("#lns-area-input");
     refs.searchButton = overlay.querySelector("#lns-search-btn");
+    refs.stopButton = overlay.querySelector("#lns-stop-btn");
     refs.goNetworkButton = overlay.querySelector("#lns-go-network");
     refs.goMarketButton = overlay.querySelector("#lns-go-market");
     refs.langSelect = overlay.querySelector("#lns-lang-select");
@@ -3365,6 +3595,7 @@
     refs.closeButton = overlay.querySelector("#lns-close-btn");
     refs.mode = overlay.querySelector("#lns-mode");
     refs.status = overlay.querySelector("#lns-status");
+    refs.liveStatus = overlay.querySelector("#lns-live-status");
     refs.list = overlay.querySelector("#lns-list");
     refs.summaryMatches = overlay.querySelector("#lns-kpi-matches");
     refs.summaryScanned = overlay.querySelector("#lns-kpi-scanned");
@@ -3407,6 +3638,7 @@
     });
 
     refs.searchButton.addEventListener("click", runScanner);
+    refs.stopButton?.addEventListener("click", requestStopScan);
     refs.highlightButton.addEventListener("click", () => {
       updateStatus(t("O destaque direto nos cards está desligado para não quebrar a página do LinkedIn. Use a lista aqui do painel.", "Highlighting cards directly is off so the LinkedIn page does not break. Use the list in this panel."));
     });
@@ -3416,6 +3648,7 @@
       }
     });
     async function navigateKeepingPanel(mode, targetUrl) {
+      requestStopScan();
       state.sourceMode = mode;
       const typedNiche = normalizeText(refs.areaInput?.value || "");
       if (typedNiche) {
@@ -3699,7 +3932,10 @@
       });
     }
 
-    refs.status.textContent = state.lastStatus;
+    refs.status.textContent = document.readyState !== "complete" && !state.loading
+      ? t("Carregando a página... o painel já está pronto para usar.", "Loading the page... the panel is ready to use.")
+      : state.lastStatus;
+    syncScanControls();
     updateScanModeIndicator();
     updateProgress(0, 1, t("Aguardando execução...", "Waiting to run..."));
     Promise.all([

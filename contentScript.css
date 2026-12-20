@@ -236,6 +236,35 @@ body.lns-page-scroll-locked {
   cursor: default;
 }
 
+/* Parar a varredura mantendo o parcial: visível só durante a leitura. */
+.lns-btn-stop {
+  border-color: #b91c1c;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-weight: 800;
+}
+
+.lns-btn-stop[hidden] {
+  display: none;
+}
+
+.lns-btn-stop:focus-visible {
+  outline: 2px solid #b91c1c;
+  outline-offset: 2px;
+}
+
+.lns-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .lns-quick-actions {
   position: relative;
   justify-self: start;
@@ -576,6 +605,15 @@ body.lns-page-scroll-locked {
 @media (prefers-reduced-motion: reduce) {
   .lns-empty-ico {
     animation: none;
+  }
+
+  .lns-btn,
+  .lns-row {
+    transition: none;
+  }
+
+  .lns-btn:hover:not(:disabled) {
+    transform: none;
   }
 }
 

@@ -21,8 +21,10 @@ Nada sai do seu navegador. Sem conta, sem servidor, sem rastreamento.
    (**Rede**) ou na busca de pessoas (**Mercado**), em aba nova se precisar.
 2. Digite o nicho. Vírgula separa alternativas (OU) e `-termo` exclui:
    `recrutador, talent acquisition -estagio`.
-3. Clique em **Buscar Network**. Os resultados vêm ordenados por
-   afinidade (0–100%).
+3. Clique em **Buscar Network**. Os resultados aparecem conforme a
+   leitura avança, com contadores ao vivo; o botão **Parar** mantém
+   o que já apareceu como resultado parcial. Ao concluir ou parar,
+   a lista ordena por afinidade (0–100%).
 4. Trabalhe a lista: avance o status de cada contato
    (Novo → Contatado → Follow-up → Qualificado), anote, copie links de
    perfil, exporte CSV/JSON ou faça backup de status e notas em arquivo.

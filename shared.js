@@ -700,6 +700,133 @@
   }
 
 
+  /**
+   * Varredura progressiva: aplica um lote novo sobre as linhas já
+   * conhecidas sem mover nem duplicar quem já apareceu. Cada linha
+   * ganha `_seq` (ordem de chegada) na primeira vez; lote repetido
+   * só atualiza campos da linha existente, mantendo posição e _seq.
+   * É o que permite mostrar resultado pingando sem embaralhar a
+   * lista que o usuário está lendo — e parar no meio mantendo tudo
+   * que já foi lido como parcial válido.
+   */
+  function applyScanBatch(existingRows, batchRows, nextSeq) {
+    const rows = (Array.isArray(existingRows) ? existingRows : []).map((row) => ({ ...row }));
+    const indexByKey = new Map();
+    rows.forEach((row, index) => {
+      const key = profileRowKey(row);
+      if (key && !indexByKey.has(key)) {
+        indexByKey.set(key, index);
+      }
+    });
+    let seq = Math.max(0, Number(nextSeq) || 0);
+    let added = 0;
+    for (const batchRow of Array.isArray(batchRows) ? batchRows : []) {
+      if (!batchRow || typeof batchRow !== "object") {
+        continue;
+      }
+      const key = profileRowKey(batchRow);
+      if (!key) {
+        continue;
+      }
+      const existingIndex = indexByKey.get(key);
+      if (existingIndex === undefined) {
+        seq += 1;
+        indexByKey.set(key, rows.length);
+        rows.push({ ...batchRow, _seq: seq });
+        added += 1;
+      } else {
+        const current = rows[existingIndex];
+        rows[existingIndex] = {
+          ...current,
+          ...batchRow,
+          _seq: Number(current._seq) || seq,
+          affinity: Math.max(Number(current.affinity) || 0, Number(batchRow.affinity) || 0),
+          avatarUrl: pickAvatarUrl([batchRow.avatarUrl, current.avatarUrl]),
+        };
+      }
+    }
+    return { rows, added, nextSeq: seq };
+  }
+
+  /**
+   * Ordem de exibição: durante a varredura, ordem de chegada (novos
+   * matches entram no fim, nada do que já está na tela se move);
+   * ao concluir ou parar, ordenação escolhida (afinidade/nome),
+   * com a chegada como desempate estável.
+   */
+  function orderMatchesForDisplay(rows, options) {
+    const list = [...(Array.isArray(rows) ? rows : [])];
+    const byArrival = (a, b) => (Number(a?._seq) || 0) - (Number(b?._seq) || 0);
+    if (options?.scanning) {
+      return list.sort(byArrival);
+    }
+    const direction = options?.sortDir === "asc" ? 1 : -1;
+    if (options?.sortBy === "name") {
+      return list.sort((a, b) => {
+        const cmp = normalizeText(a?.name || "").localeCompare(
+          normalizeText(b?.name || ""),
+          "pt-BR",
+          { sensitivity: "base" }
+        );
+        return cmp !== 0 ? cmp * (options?.sortDir === "asc" ? 1 : -1) : byArrival(a, b);
+      });
+    }
+    return list.sort((a, b) => {
+      const diff = (Number(a?.affinity) || 0) - (Number(b?.affinity) || 0);
+      return diff !== 0 ? diff * direction : byArrival(a, b);
+    });
+  }
+
+  /**
+   * Throttle da renderização progressiva: contadores atualizam na
+   * hora, mas a lista só re-renderiza no máximo a cada intervalo —
+   * lote forçado (primeiro resultado, fim, parada) passa direto.
+   */
+  function shouldRenderProgressBatch(lastRenderAtMs, nowMs, options) {
+    if (options?.force) {
+      return true;
+    }
+    const minInterval = Math.max(0, Number(options?.minIntervalMs) || 600);
+    const last = Number(lastRenderAtMs) || 0;
+    const now = Number(nowMs) || 0;
+    return last <= 0 || now - last >= minInterval;
+  }
+
+  /**
+   * Anúncio para leitor de tela em marcos, não a cada perfil:
+   * primeiro resultado e depois a cada 100 perfis lidos.
+   */
+  function shouldAnnounceScanProgress(lastAnnouncedScanned, scanned, matches) {
+    const last = Math.max(0, Number(lastAnnouncedScanned) || 0);
+    const current = Math.max(0, Number(scanned) || 0);
+    if (current <= last) {
+      return false;
+    }
+    if (last === 0 && (current > 0 || (Number(matches) || 0) > 0)) {
+      return true;
+    }
+    return Math.floor(current / 100) > Math.floor(last / 100);
+  }
+
+  /**
+   * Desfecho da varredura: parar no meio é resultado parcial válido
+   * (exportável, mini-CRM utilizável), não erro nem conclusão —
+   * e não dispara pedido de avaliação.
+   */
+  function scanOutcome(input) {
+    const stopped = Boolean(input?.stopped);
+    const scanned = Math.max(0, Number(input?.scanned) || 0);
+    const matches = Math.max(0, Number(input?.matches) || 0);
+    return {
+      stopped,
+      partial: stopped,
+      completed: !stopped && scanned > 0,
+      hasResult: scanned > 0 || matches > 0,
+      shouldPromptReview: !stopped && matches > 0,
+      progressLabelKey: stopped ? "stopped" : scanned > 0 ? "completed" : "notFinished",
+    };
+  }
+
   return {
     CONTACT_STATUS_ORDER,
     escapeHtml,
@@ -738,5 +865,10 @@
     formatIdentifierAsName,
     pickDisplayName,
     shouldAutoScanOnReopen,
+    applyScanBatch,
+    orderMatchesForDisplay,
+    shouldRenderProgressBatch,
+    shouldAnnounceScanProgress,
+    scanOutcome,
   };
 });

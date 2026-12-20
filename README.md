@@ -21,7 +21,10 @@ Nothing leaves your browser. No account, no server, no tracking.
    (**Network**) or on people search (**Market**), in a new tab if needed.
 2. Type the niche. Comma separates alternatives (OR), `-term` excludes:
    `recruiter, talent acquisition -intern`.
-3. Click **Search Network**. Results come ranked by affinity (0–100%).
+3. Click **Search Network**. Results appear as the reading progresses,
+   with live counters; the **Stop** button keeps whatever already
+   showed up as a partial result. When it finishes or you stop, the
+   list ranks by affinity (0–100%).
 4. Work the list: cycle each contact's status
    (New → Contacted → Follow-up → Qualified), add notes, copy profile
    links, export CSV/JSON, or back up your statuses and notes to a file.

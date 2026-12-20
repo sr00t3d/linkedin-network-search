@@ -45,6 +45,9 @@ cuando la página rinde poco; si falla, el escaneo termina con la lectura
 de la página. Pausas entre páginas y un tope de 20 consultas por minuto
 para no sobrecargar tu cuenta. Un escaneo lee hasta 1.000 conexiones (Red) o 12–14 páginas de
 resultados (Mercado) y avisa claramente cuando se detiene en ese tope.
+Los resultados aparecen a medida que avanza la lectura, con contadores
+en vivo, y el botón Detener conserva lo que ya apareció como resultado
+parcial: una red grande nunca es una espera a ciegas.
 
 Lo que nunca hace: enviar mensajes, invitaciones de conexión ni nada en
 tu nombre. Tú decides a quién contactar; ella solo organiza la lista.

@@ -12,6 +12,14 @@ Relançamento profissional: mesma ideia, acabamento de produto.
   interna virou complemento opcional, só quando a página rende pouco:
   se o LinkedIn mudar o contrato dela, a varredura conclui com a
   leitura da página, sem erro na sua cara.
+- Resultados progressivos: o painel abre na hora, mesmo com a
+  página ainda carregando, e os matches aparecem conforme a leitura
+  avança — contadores ao vivo, novos resultados entrando no fim da
+  lista sem embaralhar o que você está vendo. Botão **Parar**
+  durante a varredura mantém tudo que já foi lido como resultado
+  parcial válido (dá para organizar e exportar); a ordenação por
+  afinidade entra ao concluir ou parar. Rede grande não é mais
+  espera cega até o fim.
 - Painel reabre sozinho ao trocar entre Rede e Mercado pelos botões
   do painel, já no modo certo, com o nicho preservado e varrendo
   naquele modo sem precisar clicar de novo. A abertura é imediata ao
@@ -49,7 +57,7 @@ Relançamento profissional: mesma ideia, acabamento de produto.
 
 ### Engenharia e presença
 
-- Helpers puros em `shared.js`, testados com `node --test` (30 testes).
+- Helpers puros em `shared.js`, testados com `node --test` (36 testes).
 - CI no GitHub Actions: sintaxe, testes, validação de manifest/locales
   e geração dos pacotes como artefato.
 - Build reproduzível gerando zip limpo para Chrome/Edge e variante
