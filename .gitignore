@@ -1,1 +1,4 @@
-linkedin-network-search.zip
+dist/
+*.zip
+.manifest-firefox.json
+node_modules/

@@ -1,0 +1,21 @@
+{
+  "name": "linkedin-network-search",
+  "version": "0.2.0",
+  "description": "Find LinkedIn connections by headline and organize them with status and notes. Free, unlimited, no password, 100% local.",
+  "main": "background.js",
+  "scripts": {
+    "check": "node --check background.js && node --check shared.js && node --check contentScript.js && node --check build.js",
+    "test": "node --test \"tests/*.test.mjs\"",
+    "validate": "node scripts/validate.mjs",
+    "build": "node build.js"
+  },
+  "keywords": [
+    "linkedin",
+    "networking",
+    "chrome-extension",
+    "firefox-extension",
+    "crm"
+  ],
+  "author": "perciocastelo",
+  "license": "Apache-2.0"
+}

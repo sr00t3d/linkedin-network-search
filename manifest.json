@@ -1,10 +1,19 @@
 {
   "manifest_version": 3,
-  "name": "LinkedIn Networking Search",
-  "version": "0.1.1",
-  "description": "Busca conexoes no LinkedIn e destaca contatos por nicho/headline.",
+  "name": "__MSG_appName__",
+  "version": "0.2.0",
+  "description": "__MSG_appDesc__",
+  "default_locale": "pt_BR",
+  "author": "Percio Castelo",
+  "homepage_url": "https://perciocastelo.com.br/projetos/br/linkedin-network-search.html",
+  "minimum_chrome_version": "116",
   "action": {
-    "default_title": "LinkedIn Networking Search"
+    "default_title": "LinkedIn Networking Search",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
   },
   "background": {
     "service_worker": "background.js"
@@ -20,6 +29,5 @@
     "16": "icon16.png",
     "48": "icon48.png",
     "128": "icon128.png"
-  },
-  "update_url": "https://clients2.google.com/service/update2/crx"
+  }
 }
