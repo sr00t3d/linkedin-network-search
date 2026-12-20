@@ -43,8 +43,10 @@ propia página, desplazándose con calma. La consulta interna que usa la
 propia aplicación web de LinkedIn solo entra como complemento opcional
 cuando la página rinde poco; si falla, el escaneo termina con la lectura
 de la página. Pausas entre páginas y un tope de 20 consultas por minuto
-para no sobrecargar tu cuenta. Un escaneo lee hasta 1.000 conexiones (Red) o 12–14 páginas de
-resultados (Mercado) y avisa claramente cuando se detiene en ese tope.
+para no sobrecargar tu cuenta. Un escaneo lee hasta 1.000 perfiles (Red) o 12–14 páginas de
+resultados (Mercado) y avisa claramente cuando el resultado es parcial:
+en ese tope o cuando la lista deja de cargar antes de cubrir el total
+que muestra la página.
 Los resultados aparecen a medida que avanza la lectura, con contadores
 en vivo, y el botón Detener conserva lo que ya apareció como resultado
 parcial: una red grande nunca es una espera a ciegas.

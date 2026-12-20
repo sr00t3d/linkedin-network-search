@@ -40,8 +40,10 @@ Honest limits, on purpose:
   LinkedIn web app uses, as an optional complement — if that fails, the
   scan still finishes with what the page gave. Pauses between pages and
   a cap of 20 requests per minute throughout.
-- A scan reads up to 1,000 connections (Network) or 12–14 result pages
-  (Market) and tells you clearly when it stops at the cap.
+- A scan reads up to 1,000 profiles (Network) or 12–14 result pages
+  (Market) and says so clearly when the result is partial — at the
+  cap, or when the list stops loading before covering the total the
+  page itself shows. Incomplete never presents itself as complete.
 - Statuses and notes live in your browser's local storage. Export the
   backup file if you switch computers.
 - Not affiliated with LinkedIn or Microsoft.

@@ -24,6 +24,13 @@ Relançamento profissional: mesma ideia, acabamento de produto.
   do painel, já no modo certo, com o nicho preservado e varrendo
   naquele modo sem precisar clicar de novo. A abertura é imediata ao
   chegar na página, sem esperar o carregamento completo dela.
+- Completude honesta: a varredura lê o total que a própria página
+  exibe (ex.: seguidores/conexões) e, se a lista parar de carregar
+  antes de cobrir esse total (ou o teto de 1.000), o resultado se
+  declara parcial com os números — incompleto nunca se apresenta
+  como completo. Antes de encerrar, ela espera mais, tenta o outro
+  contêiner de rolagem e relê o fim da lista, sempre em ritmo
+  humano. E o dono da conta não aparece mais como lead.
 - Diagnóstico sobrevive à navegação (guardado localmente, sem dado
   de contato) e toda saída de erro deixa um status final claro.
 - Leitura em ritmo de gente, sem espera à toa: a rolagem espera os

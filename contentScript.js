@@ -74,6 +74,8 @@
     lastAnnouncedScanned: 0,
     liveCounterTimer: null,
     scanAbortController: null,
+    ownerIdentifier: "",
+    scanMeta: { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null },
   };
   const scrollLockState = {
     locked: false,
@@ -291,6 +293,10 @@
         page: getCurrentPageKind(),
         scanned: state.scanned,
         matches: state.matches.length,
+        knownTotal: state.scanMeta.knownTotal,
+        knownTotalIsFloor: state.scanMeta.knownTotalIsFloor,
+        endReason: state.scanMeta.endReason,
+        completeness: state.scanMeta.completeness?.reason || "",
         lastError: state.lastError,
         at: new Date().toISOString(),
       })
@@ -316,14 +322,105 @@
     }
   }
 
+  function isOwnerKeyOrRow(candidate) {
+    return Boolean(Shared?.isOwnerProfile && Shared.isOwnerProfile(candidate, state.ownerIdentifier));
+  }
+
   function noteScannedProfiles(keys) {
     for (const key of keys || []) {
       const clean = normalizeIdentifier(key);
-      if (clean) {
+      // O dono da conta não é lead: nem conta como escaneado.
+      if (clean && !isOwnerKeyOrRow(clean)) {
         state.scannedProfileKeys.add(clean);
       }
     }
     state.scanned = state.scannedProfileKeys.size;
+  }
+
+  /**
+   * Identifica o dono da conta só de fonte confiante (bloco Eu/Me
+   * da navegação). Sem identificação, ninguém é excluído por chute.
+   * O slug vive só nesta sessão; nada é guardado.
+   */
+  function detectOwnerIdentifier() {
+    try {
+      const meLink = document.querySelector('.global-nav__me a[href*="/in/"]');
+      const fromNav = extractIdentifierFromHref(meLink?.getAttribute("href") || meLink?.href || "");
+      if (fromNav) {
+        state.ownerIdentifier = fromNav;
+        return fromNav;
+      }
+      const labels = ["eu", "me", "ver perfil", "view profile", "meu perfil", "my profile"];
+      const navAnchors = [...document.querySelectorAll('header a[href*="/in/"], nav a[href*="/in/"]')];
+      for (const anchor of navAnchors) {
+        const label = normalizeText(anchor.getAttribute("aria-label") || anchor.getAttribute("title") || "")
+          .toLowerCase();
+        if (labels.includes(label)) {
+          const identifier = extractIdentifierFromHref(anchor.getAttribute("href") || anchor.href || "");
+          if (identifier) {
+            state.ownerIdentifier = identifier;
+            return identifier;
+          }
+        }
+      }
+      if (Shared?.extractOwnerIdentifierFromHtml) {
+        const fromHtml = Shared.extractOwnerIdentifierFromHtml(
+          document.documentElement?.innerHTML || ""
+        );
+        if (fromHtml) {
+          state.ownerIdentifier = fromHtml;
+          return fromHtml;
+        }
+      }
+    } catch (_) {
+      // Sem identificação confiante, ninguém é excluído.
+    }
+    state.ownerIdentifier = "";
+    return "";
+  }
+
+  /**
+   * Total que a própria página exibe ("3.003 pessoas estão seguindo
+   * você", "500+ conexões"). Só textos curtos de cabeçalho, para não
+   * pescar número de headline de card. Sem total, devolve null e a
+   * completude se declara pelo motivo do encerramento.
+   */
+  function readKnownListTotal() {
+    if (!Shared?.parseKnownListTotal) {
+      return null;
+    }
+    try {
+      const candidates = [document.title || ""];
+      document.querySelectorAll("main h1, main h2, main h3").forEach((node) => {
+        candidates.push(node.textContent || "");
+      });
+      const nodes = document.querySelectorAll("main div, main span, main p");
+      for (let i = 0; i < nodes.length && i < 900; i += 1) {
+        const text = normalizeText(nodes[i].textContent || "");
+        if (text.length > 0 && text.length <= 140
+          && /(seguindo|seguidores|followers|conex|connections)/i.test(text)) {
+          candidates.push(text);
+        }
+      }
+      for (const candidate of candidates) {
+        const parsed = Shared.parseKnownListTotal(candidate);
+        if (parsed && parsed.total > 0) {
+          return parsed;
+        }
+      }
+    } catch (_) {
+      // Total desconhecido: a completude declara parcial pelo fim.
+    }
+    return null;
+  }
+
+  function formatCount(value) {
+    const number = Math.max(0, Number(value) || 0);
+    try {
+      return number.toLocaleString(isEnglishUi() ? "en-US" : "pt-BR");
+    } catch (_) {
+      return String(number);
+    }
   }
 
   function getMetaForRow(row) {
@@ -1619,6 +1716,9 @@
   }
 
   function upsertMatchRow(row) {
+    if (isOwnerKeyOrRow(row)) {
+      return;
+    }
     const key = normalizeIdentifier(row.publicIdentifier || row.sourceIdentifier || row.profileUrl || row.name);
     if (!key) {
       return;
@@ -2162,6 +2262,7 @@
           break;
         }
         fetchFailed = true;
+        state.scanMeta.endReason = "fetch-failed";
         recordLastError(`market page=${page}: ${error instanceof Error ? error.message : String(error)}`);
         // Sinal de limite/bloqueio da plataforma: para a varredura
         // sem repetir a consulta e preserva o parcial já lido.
@@ -2205,9 +2306,11 @@
       );
 
       if (rows.length === 0 || noGrowth >= 4) {
+        state.scanMeta.endReason = "pages-exhausted";
         break;
       }
       if (page === maxPages) {
+        state.scanMeta.endReason = "page-cap";
         state.truncationNotice = t(
           `Li ${maxPages} páginas de resultados e parei por segurança. Pode haver mais perfis além daqui; refine o nicho para ver os mais relevantes.`,
           `I read ${maxPages} pages of results and stopped for safety. There may be more profiles beyond this; narrow the niche to see the most relevant ones.`
@@ -2296,6 +2399,15 @@
 
     state.truncationNotice = "";
     state.lastError = "";
+    state.scanMeta = { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null };
+    detectOwnerIdentifier();
+    if (state.sourceMode === "network") {
+      const known = readKnownListTotal();
+      if (known) {
+        state.scanMeta.knownTotal = known.total;
+        state.scanMeta.knownTotalIsFloor = known.isFloor;
+      }
+    }
     persistDiagnostic().catch(() => {});
     updateNotice();
     try {
@@ -2312,9 +2424,26 @@
       }
 
       state.scanEndedAt = Date.now();
+      // Completude honesta: incompleto não se apresenta como completo.
+      const completeness = Shared?.assessScanCompleteness
+        ? Shared.assessScanCompleteness({
+          scanned: state.scanned,
+          maxProfiles: MAX_NETWORK_PROFILES,
+          knownTotal: state.scanMeta.knownTotal,
+          knownTotalIsFloor: state.scanMeta.knownTotalIsFloor,
+          endReason: state.scanMeta.endReason,
+          stopped: state.stopRequested,
+        })
+        : null;
+      state.scanMeta.completeness = completeness;
       const outcome = Shared
-        ? Shared.scanOutcome({ stopped: state.stopRequested, scanned: state.scanned, matches: state.matches.length })
-        : { stopped: state.stopRequested, completed: !state.stopRequested && state.scanned > 0, shouldPromptReview: !state.stopRequested && state.matches.length > 0 };
+        ? Shared.scanOutcome({
+          stopped: state.stopRequested,
+          scanned: state.scanned,
+          matches: state.matches.length,
+          completeness,
+        })
+        : { stopped: state.stopRequested, partial: state.stopRequested, completed: !state.stopRequested && state.scanned > 0, shouldPromptReview: !state.stopRequested && state.matches.length > 0 };
       state.hasScanned = outcome.hasResult || state.hasScanned;
       if (outcome.completed && state.matches.length > 0) {
         state.completedScans += 1;
@@ -2326,6 +2455,25 @@
         updateStatus(
           `${t("Parado por você", "Stopped by you")}: ${state.scanned} ${t("perfis lidos", "profiles read")}, ${state.matches.length} matches — `
           + t("resultado parcial, já pode usar, organizar e exportar.", "partial result, ready to use, organize, and export."),
+          { announce: true }
+        );
+      } else if (outcome.partial) {
+        const knownTotal = state.scanMeta.knownTotal || 0;
+        const partialDetail = mode === "market"
+          ? t("Pode haver mais perfis além do que foi lido.", "There may be more profiles beyond what was read.")
+          : knownTotal > state.scanned
+          ? t(
+            `Li ${formatCount(state.scanned)} de cerca de ${formatCount(knownTotal)} perfis — a lista parou de carregar, então o resultado é parcial.`,
+            `I read ${formatCount(state.scanned)} of about ${formatCount(knownTotal)} profiles — the list stopped loading, so this result is partial.`
+          )
+          : t(
+            `A lista parou de entregar perfis em ${formatCount(state.scanned)} lidos, então o resultado pode ser parcial.`,
+            `The list stopped delivering profiles at ${formatCount(state.scanned)} read, so this result may be partial.`
+          );
+        updateStatus(
+          `${t("Parcial", "Partial")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}). `
+          + `${state.matches.length} matches ${t("em", "in")} ${state.scanned} ${t("perfis", "profiles")}. ${partialDetail}`
+          + noticeSuffix,
           { announce: true }
         );
       } else if (state.matches.length === 0) {
@@ -2347,7 +2495,11 @@
       updateProgress(
         1,
         1,
-        outcome.stopped ? t("Parado por você", "Stopped by you") : t("Concluído", "Completed")
+        outcome.stopped
+          ? t("Parado por você", "Stopped by you")
+          : outcome.partial
+            ? t("Parcial", "Partial")
+            : t("Concluído", "Completed")
       );
       persistDiagnostic().catch(() => {});
     } catch (error) {
@@ -3102,7 +3254,50 @@
       target.scrollTo({ top: nextTop, behavior: "auto" });
     }
 
-    return true;
+    // Contêiner que não se mexe não é quem rola a lista: dizer que
+    // não moveu para quem chama tentar o outro contêiner, em vez de
+    // fingir progresso e encerrar a varredura no meio da rede.
+    const afterTop = usingWindow ? window.scrollY : target.scrollTop;
+    return afterTop > currentTop + 2;
+  }
+
+  function isWindowScroller(container) {
+    return !container
+      || container === document.documentElement
+      || container === document.body
+      || container === document.scrollingElement;
+  }
+
+  /**
+   * O outro candidato a rolar a lista: se estávamos na janela, o
+   * melhor contêiner interno; se estávamos num contêiner, a janela.
+   * A lista do LinkedIn já trocou de dono de rolagem entre layouts;
+   * insistir no contêiner errado encerra a leitura cedo demais.
+   */
+  function alternateScrollContainer(current) {
+    if (isWindowScroller(current)) {
+      const best = getBestScrollContainer();
+      return isWindowScroller(best) ? current : best;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  /** Sobe um pouco e desce de novo, como quem relê, para a lista
+   * perceber que chegou ao fim do lote e entregar o próximo. */
+  async function nudgeScrollContainer(container) {
+    const usingWindow = isWindowScroller(container);
+    const clientHeight = usingWindow ? window.innerHeight : container.clientHeight;
+    const currentTop = usingWindow ? window.scrollY : container.scrollTop;
+    const upTop = Math.max(0, currentTop - Math.floor(clientHeight * 0.35));
+    if (usingWindow) {
+      window.scrollTo({ top: upTop, behavior: "auto" });
+    } else {
+      container.scrollTo({ top: upTop, behavior: "auto" });
+    }
+    await jitterSleep(900, 400);
+    if (!state.stopRequested) {
+      await scrollOneStep(container);
+    }
   }
 
   /**
@@ -3201,20 +3396,51 @@
    * página durante a leitura e restaura a posição ao final.
    */
   async function runDomScanner(source = "Rede") {
-    const maxScrollPasses = 80;
+    // 1.000 perfis podem pedir mais de 80 passes; o teto de perfis
+    // e a regra de passes vazios continuam mandando no fim.
+    const maxScrollPasses = 160;
     const maxNoGrowthPasses = 6;
     const scrollContainer = getBestScrollContainer();
-    const usingWindow = !scrollContainer
-      || scrollContainer === document.documentElement
-      || scrollContainer === document.body
-      || scrollContainer === document.scrollingElement;
+    let activeContainer = scrollContainer;
+    const usingWindow = isWindowScroller(scrollContainer);
     const initialScrollTop = usingWindow ? window.scrollY : scrollContainer.scrollTop;
+    const initialWindowScrollTop = window.scrollY;
     const seenThisRun = new Set();
     let prevSeenCount = 0;
     let noGrowth = 0;
     let bottomRetries = 0;
+    let longRetries = 0;
     let passesDone = 0;
     let stillGrowing = false;
+    let endReason = "";
+
+    // Paciência antes de declarar fim: espera longa crescente,
+    // troca de contêiner uma vez e empurrãozinho de releitura.
+    // Sem rajada: esperas de segundos, piso humano intacto.
+    const tryLongRetry = async () => {
+      const knownTotal = state.scanMeta.knownTotal || 0;
+      const maxLongRetries = knownTotal > state.scanned ? 3 : 2;
+      if (state.stopRequested || longRetries >= maxLongRetries
+        || state.scanned >= MAX_NETWORK_PROFILES) {
+        return false;
+      }
+      longRetries += 1;
+      updateProgressStatus(t(
+        "A lista demorou a entregar mais perfis; esperando um pouco antes de decidir que acabou...",
+        "The list is taking a while to deliver more profiles; waiting a bit before deciding it ended..."
+      ));
+      await jitterSleep(3500 + longRetries * 2500, 1500);
+      if (state.stopRequested) {
+        return false;
+      }
+      if (longRetries === 1) {
+        activeContainer = alternateScrollContainer(activeContainer);
+      }
+      await nudgeScrollContainer(activeContainer);
+      noGrowth = 0;
+      bottomRetries = 0;
+      return true;
+    };
 
     unlockPageScroll();
     try {
@@ -3268,25 +3494,42 @@
         );
 
         if (state.scanned >= MAX_NETWORK_PROFILES) {
+          endReason = "profile-cap";
           break;
         }
         if (noGrowth >= maxNoGrowthPasses) {
+          if (await tryLongRetry()) {
+            continue;
+          }
+          endReason = "no-growth";
           break;
         }
 
         const knownIdentifiers = domProfileIdentifierSet();
-        const moved = await scrollOneStep(scrollContainer);
+        const moved = await scrollOneStep(activeContainer);
         if (!moved) {
           if (bottomRetries < 2) {
             bottomRetries += 1;
             await jitterSleep(1200, 600);
             continue;
           }
+          if (await tryLongRetry()) {
+            continue;
+          }
+          endReason = "bottom";
           break;
         }
         bottomRetries = 0;
         await waitForNewCards(knownIdentifiers, noGrowth);
       }
+      if (!endReason) {
+        endReason = state.stopRequested
+          ? "stopped"
+          : passesDone >= maxScrollPasses
+            ? "scroll-cap"
+            : "no-growth";
+      }
+      state.scanMeta.endReason = endReason;
 
       // Reserva: documento vivo rendeu zero, tenta o HTML da página.
       if (seenThisRun.size === 0 && !state.stopRequested && Shared?.extractProfilesFromHtml) {
@@ -3306,10 +3549,14 @@
       }
     } finally {
       try {
-        if (usingWindow) {
-          window.scrollTo({ top: initialScrollTop, behavior: "auto" });
-        } else if (scrollContainer) {
+        // Restaura os dois possíveis donos da rolagem: a re-tentativa
+        // longa pode ter trocado de contêiner no meio da leitura.
+        window.scrollTo({ top: initialWindowScrollTop, behavior: "auto" });
+        if (!usingWindow && scrollContainer) {
           scrollContainer.scrollTo({ top: initialScrollTop, behavior: "auto" });
+        }
+        if (activeContainer && activeContainer !== scrollContainer && !isWindowScroller(activeContainer)) {
+          activeContainer.scrollTo({ top: 0, behavior: "auto" });
         }
       } catch (_) {
         // Restaurar posição é cortesia, não requisito.
@@ -3335,7 +3582,7 @@
       );
       updateNotice();
     }
-    return { profilesSeen: seenThisRun.size, truncated: truncation.truncated };
+    return { profilesSeen: seenThisRun.size, truncated: truncation.truncated, endReason };
   }
 
   function buildRowHtml(row) {

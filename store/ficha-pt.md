@@ -40,8 +40,9 @@ página, rolando com calma. A consulta interna que o próprio LinkedIn usa
 só entra como complemento opcional quando a página rende pouco — se ela
 falhar, a varredura conclui com a leitura da página. Pausas entre páginas
 e teto de 20 consultas por minuto para não sobrecarregar sua conta. Uma varredura lê até
-1.000 conexões (Rede) ou 12–14 páginas de resultado (Mercado) e avisa
-claramente quando para nesse teto. Os resultados aparecem conforme a
+1.000 perfis (Rede) ou 12–14 páginas de resultado (Mercado) e avisa
+claramente quando o resultado é parcial — nesse teto ou quando a lista
+para de carregar antes de cobrir o total que a página mostra. Os resultados aparecem conforme a
 leitura avança, com contadores ao vivo, e o botão Parar mantém o que
 já apareceu como resultado parcial — rede grande não é espera cega.
 

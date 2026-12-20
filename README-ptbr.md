@@ -40,8 +40,11 @@ Limites honestos, de propósito:
   LinkedIn usa, como complemento opcional — se falhar, a varredura
   conclui com o que a página deu. Pausas entre páginas e teto de 20
   consultas por minuto o tempo todo.
-- Uma varredura lê até 1.000 conexões (Rede) ou 12–14 páginas de
-  resultado (Mercado) e avisa claramente quando para no teto.
+- Uma varredura lê até 1.000 perfis (Rede) ou 12–14 páginas de
+  resultado (Mercado) e avisa claramente quando o resultado é
+  parcial — no teto ou quando a lista para de carregar antes de
+  cobrir o total que a própria página mostra. Incompleto nunca se
+  apresenta como completo.
 - Status e notas ficam no armazenamento local do navegador. Exporte o
   backup se for trocar de computador.
 - Sem afiliação com o LinkedIn ou a Microsoft.

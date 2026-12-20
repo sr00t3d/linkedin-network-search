@@ -675,6 +675,10 @@
       page: normalizeText(input?.page || ""),
       scanned: Math.max(0, Number(input?.scanned) || 0),
       matches: Math.max(0, Number(input?.matches) || 0),
+      knownTotal: Math.max(0, Number(input?.knownTotal) || 0),
+      knownTotalIsFloor: Boolean(input?.knownTotalIsFloor),
+      endReason: normalizeText(input?.endReason || "").slice(0, 40),
+      completeness: normalizeText(input?.completeness || "").slice(0, 40),
       lastError: sanitizeDiagnosticText(input?.lastError || ""),
       at: normalizeText(input?.at || ""),
     };
@@ -808,6 +812,117 @@
     return Math.floor(current / 100) > Math.floor(last / 100);
   }
 
+
+  /**
+   * Total exibido na página da lista ("3.003 pessoas estão seguindo
+   * você", "3,003 followers", "500+ conexões"). "500+" é piso, não
+   * total exato: isFloor marca isso para a completude não declarar
+   * conclusão em cima de número que a própria página arredondou.
+   */
+  function parseKnownListTotal(text) {
+    const clean = normalizeText(text).replace(/\s+/g, " ");
+    if (!clean) {
+      return null;
+    }
+    const numberPattern = "(\\d{1,3}(?:[.,\\s]\\d{3})+|\\d+)";
+    const keyword = "(?:pessoas\\s+est[aã]o\\s+seguindo|seguindo\\s+voc[eê]|seguidores|followers|conex[oõ]es|connections|contactos)";
+    const patterns = [
+      new RegExp(`${numberPattern}(\\+)?\\s*(?:pessoas\\s+)?${keyword}`, "i"),
+      new RegExp(`${keyword}\\s*[:\\-]?\\s*${numberPattern}(\\+)?`, "i"),
+    ];
+    for (const pattern of patterns) {
+      const match = clean.match(pattern);
+      if (!match) {
+        continue;
+      }
+      const total = Number(String(match[1]).replace(/[.,\s]/g, ""));
+      if (Number.isFinite(total) && total > 0) {
+        return { total, isFloor: Boolean(match[2]) };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Honestidade de completude: resultado incompleto nunca se
+   * apresenta como completo. Só é "completo" quando o total exato
+   * conhecido foi coberto ou quando a fonte declarou o fim
+   * (Mercado sem mais páginas). Teto de perfis/páginas, lista que
+   * parou de entregar, total conhecido maior que o lido e "500+"
+   * (piso, total real desconhecido) são parciais declarados.
+   */
+  function assessScanCompleteness(input) {
+    const scanned = Math.max(0, Number(input?.scanned) || 0);
+    const maxProfiles = Math.max(1, Number(input?.maxProfiles) || 1000);
+    const knownTotal = Math.max(0, Number(input?.knownTotal) || 0);
+    const knownTotalIsFloor = Boolean(input?.knownTotalIsFloor);
+    const endReason = normalizeText(input?.endReason || "");
+    const expected = knownTotal > 0 ? Math.min(knownTotal, maxProfiles) : 0;
+    if (input?.stopped) {
+      return { complete: false, partial: true, truncated: false, reason: "stopped", expected, knownTotal, knownTotalIsFloor };
+    }
+    if (scanned >= maxProfiles || endReason === "profile-cap" || endReason === "page-cap") {
+      return { complete: false, partial: true, truncated: true, reason: endReason || "profile-cap", expected: expected || maxProfiles, knownTotal, knownTotalIsFloor };
+    }
+    if (knownTotal > 0 && !knownTotalIsFloor) {
+      const tolerance = Math.max(3, Math.ceil(expected * 0.01));
+      if (scanned >= expected - tolerance) {
+        return { complete: true, partial: false, truncated: false, reason: "known-total-covered", expected, knownTotal, knownTotalIsFloor };
+      }
+      return { complete: false, partial: true, truncated: false, reason: "list-stopped", expected, knownTotal, knownTotalIsFloor };
+    }
+    if (endReason === "pages-exhausted") {
+      return { complete: true, partial: false, truncated: false, reason: "pages-exhausted", expected, knownTotal, knownTotalIsFloor };
+    }
+    if (knownTotal > 0 && knownTotalIsFloor && scanned < knownTotal) {
+      return { complete: false, partial: true, truncated: false, reason: "list-stopped", expected, knownTotal, knownTotalIsFloor };
+    }
+    // Sem total exato coberto e a lista parou de entregar (ou o
+    // total é só piso "500+"): pode ser parcial, e dizemos isso.
+    return { complete: false, partial: true, truncated: false, reason: endReason || "may-be-partial", expected, knownTotal, knownTotalIsFloor };
+  }
+
+  /**
+   * Slug do dono da conta, só de fonte confiante: o bloco "Eu/Me"
+   * da navegação global. Sem isso, devolve "" e ninguém é excluído
+   * por chute. Nada é guardado: vive só na sessão da varredura.
+   */
+  function extractOwnerIdentifierFromHtml(html) {
+    const source = String(html ?? "");
+    const patterns = [
+      /global-nav__me[\s\S]{0,1600}?href="[^"]*\/in\/([^/"?#]+)/i,
+      /href="[^"]*\/in\/([^/"?#]+)[^"]*"[^>]{0,300}?(?:aria-label|title)="(?:Eu|Me|Ver perfil|View profile|Meu perfil|My profile)"/i,
+      /(?:aria-label|title)="(?:Eu|Me|Ver perfil|View profile|Meu perfil|My profile)"[^>]{0,300}?href="[^"]*\/in\/([^/"?#]+)/i,
+    ];
+    for (const pattern of patterns) {
+      const match = source.match(pattern);
+      if (match) {
+        const identifier = normalizePublicIdentifier(decodeUriComponentSafe(match[1]));
+        if (isLikelyPublicIdentifier(identifier)) {
+          return identifier;
+        }
+      }
+    }
+    return "";
+  }
+
+  /** A linha/chave é o próprio dono da conta? Só com dono identificado. */
+  function isOwnerProfile(candidate, ownerIdentifier) {
+    const owner = normalizePublicIdentifier(ownerIdentifier || "");
+    if (!owner) {
+      return false;
+    }
+    const values = typeof candidate === "string"
+      ? [candidate]
+      : [candidate?.publicIdentifier, candidate?.sourceIdentifier, candidate?.profileUrl];
+    return values.some((value) => {
+      const raw = normalizeText(value || "");
+      const fromUrl = raw.match(/\/in\/([^/?#]+)/i);
+      const identifier = normalizePublicIdentifier(decodeUriComponentSafe(fromUrl ? fromUrl[1] : raw));
+      return identifier === owner;
+    });
+  }
+
   /**
    * Desfecho da varredura: parar no meio é resultado parcial válido
    * (exportável, mini-CRM utilizável), não erro nem conclusão —
@@ -817,13 +932,21 @@
     const stopped = Boolean(input?.stopped);
     const scanned = Math.max(0, Number(input?.scanned) || 0);
     const matches = Math.max(0, Number(input?.matches) || 0);
+    const completeness = input?.completeness && typeof input.completeness === "object"
+      ? input.completeness
+      : null;
+    // Parcial declarado (lista parou, teto, total não coberto) não
+    // é conclusão: sem selo de completo e sem pedido de avaliação.
+    const partial = stopped || Boolean(completeness?.partial);
+    const completed = !stopped && !partial && scanned > 0;
     return {
       stopped,
-      partial: stopped,
-      completed: !stopped && scanned > 0,
+      partial,
+      completed,
+      completeness,
       hasResult: scanned > 0 || matches > 0,
-      shouldPromptReview: !stopped && matches > 0,
-      progressLabelKey: stopped ? "stopped" : scanned > 0 ? "completed" : "notFinished",
+      shouldPromptReview: completed && matches > 0,
+      progressLabelKey: stopped ? "stopped" : partial && scanned > 0 ? "partial" : scanned > 0 ? "completed" : "notFinished",
     };
   }
 
@@ -991,6 +1114,10 @@
     orderMatchesForDisplay,
     shouldRenderProgressBatch,
     shouldAnnounceScanProgress,
+    parseKnownListTotal,
+    assessScanCompleteness,
+    extractOwnerIdentifierFromHtml,
+    isOwnerProfile,
     scanOutcome,
     SCAN_PACING,
     scrollStepPx,

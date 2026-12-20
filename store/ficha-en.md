@@ -43,8 +43,9 @@ itself uses only joins as an optional complement when the page yields
 too little — if it fails, the scan still finishes with the page reading.
 Pauses between pages and a cap of 20 requests per minute so your account
 is not overloaded.
-One scan reads up to 1,000 connections (Network) or 12–14 result pages
-(Market) and clearly tells you when it stops at that cap. Results
+One scan reads up to 1,000 profiles (Network) or 12–14 result pages
+(Market) and clearly says when the result is partial — at that cap, or
+when the list stops loading before covering the total the page shows. Results
 appear as the reading progresses, with live counters, and the Stop
 button keeps whatever already showed up as a partial result — a big
 network is never a blind wait.
