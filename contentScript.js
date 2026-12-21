@@ -76,7 +76,8 @@
     scanAbortController: null,
     ownerIdentifier: "",
     ownerSource: "",
-    scanMeta: { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "" },
+    ownerMeResolver: null,
+    scanMeta: { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "", ownerMeAttempted: false, ownerMeStatus: 0 },
   };
   const scrollLockState = {
     locked: false,
@@ -300,6 +301,8 @@
         completeness: state.scanMeta.completeness?.reason || "",
         ownerIdentified: state.scanMeta.ownerIdentified,
         ownerSource: state.scanMeta.ownerSource,
+        ownerMeAttempted: state.scanMeta.ownerMeAttempted,
+        ownerMeStatus: state.scanMeta.ownerMeStatus,
         lastError: state.lastError,
         at: new Date().toISOString(),
       })
@@ -366,6 +369,46 @@
     state.scanMeta.ownerIdentified = false;
     state.scanMeta.ownerSource = "";
     return "";
+  }
+
+  /**
+   * Dono determinístico: uma consulta same-origin a /in/me por sessão
+   * do painel (cache em memória, slug nunca persistido), seguindo o
+   * redirecionamento e lendo só a URL final. Conta no teto de
+   * 20 consultas/min, respeita o Parar e 401/403/429 param as
+   * consultas diretas da sessão. Falha é invisível e cai para as
+   * fontes da página; sem nenhuma, ninguém é excluído por chute.
+   * Resolve antes da coleta para o dono não entrar nem pela colheita
+   * de dados embutidos, que a exclusão de moldura não alcança.
+   */
+  async function resolveOwnerIdentifierForScan() {
+    try {
+      if (Shared?.createInMeOwnerResolver) {
+        if (!state.ownerMeResolver) {
+          state.ownerMeResolver = Shared.createInMeOwnerResolver({
+            fetchFn: (...args) => fetch(...args),
+            beforeRequest: throttleRequest,
+            isBlocked: () => state.voyagerBlocked,
+            onBlocked: () => {
+              state.voyagerBlocked = true;
+            },
+          });
+        }
+        const me = await state.ownerMeResolver.resolve(state.scanAbortController?.signal);
+        state.scanMeta.ownerMeAttempted = Boolean(me?.attempted);
+        state.scanMeta.ownerMeStatus = Number(me?.status) || 0;
+        if (me?.identifier) {
+          state.ownerIdentifier = me.identifier;
+          state.ownerSource = "in-me";
+          state.scanMeta.ownerIdentified = true;
+          state.scanMeta.ownerSource = "in-me";
+          return me.identifier;
+        }
+      }
+    } catch (_) {
+      // Falha invisível: as fontes da página decidem abaixo.
+    }
+    return detectOwnerIdentifier();
   }
 
 
@@ -2416,8 +2459,7 @@
 
     state.truncationNotice = "";
     state.lastError = "";
-    state.scanMeta = { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "" };
-    detectOwnerIdentifier();
+    state.scanMeta = { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "", ownerMeAttempted: false, ownerMeStatus: 0 };
     if (state.sourceMode === "network") {
       const known = readKnownListTotal();
       if (known) {
@@ -2434,10 +2476,16 @@
         + t("Resultados aparecem conforme leio; você pode parar quando quiser.", "Results appear as I read; you can stop whenever you like."),
         { announce: true }
       );
-      if (mode === "network") {
-        await runNetworkScanner();
-      } else {
-        await runMarketScanner();
+      // Dono resolvido antes de qualquer coleta (inclusive a
+      // colheita embutida): ele não é lead em nenhum dos modos.
+      await resolveOwnerIdentifierForScan();
+      persistDiagnostic().catch(() => {});
+      if (!state.stopRequested) {
+        if (mode === "network") {
+          await runNetworkScanner();
+        } else {
+          await runMarketScanner();
+        }
       }
 
       state.scanEndedAt = Date.now();
@@ -2751,7 +2799,8 @@
   }
 
   // Teto de requisicoes por minuto, valendo para todas as consultas
-  // (Rede, Mercado e enriquecimento de nomes) para nao virar rajada.
+  // (Rede, Mercado, enriquecimento de nomes e o /in/me do dono)
+  // para nao virar rajada.
   async function throttleRequest() {
     if (Shared) {
       const delay = Shared.nextRateLimitDelay(
@@ -3840,6 +3889,7 @@
       `motivo do fim: ${state.scanMeta.endReason || "(nenhum)"}`,
       `completude: ${state.scanMeta.completeness?.reason || "(nenhuma)"}`,
       `dono identificado: ${state.scanMeta.ownerIdentified ? "sim" : "nao"}${state.scanMeta.ownerSource ? ` (fonte: ${state.scanMeta.ownerSource})` : ""}`,
+      `consulta /in/me: ${state.scanMeta.ownerMeAttempted ? `tentada (HTTP ${state.scanMeta.ownerMeStatus || "sem resposta"})` : "nao tentada"}`,
       `ultimo erro: ${(Shared ? Shared.sanitizeDiagnosticText(state.lastError) : state.lastError) || "(nenhum)"}`,
       `aviso: ${state.truncationNotice || "(nenhum)"}`,
       `navegador: ${navigator.userAgent}`,

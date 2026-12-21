@@ -681,10 +681,16 @@
       completeness: normalizeText(input?.completeness || "").slice(0, 40),
       // Dono: só identificado sim/não e a fonte, nunca o slug.
       ownerIdentified: Boolean(input?.ownerIdentified),
-      ownerSource: ["nav-me", "nav-label", "nav-photo", "embedded-viewer", "sidebar-card", "nav-single", "conflict"]
+      ownerSource: ["in-me", "nav-me", "nav-label", "nav-photo", "embedded-viewer", "sidebar-card", "nav-single", "conflict"]
         .includes(normalizeText(input?.ownerSource || ""))
         ? normalizeText(input.ownerSource)
         : "",
+      // Consulta /in/me: só tentada sim/não e status HTTP, nunca a URL final.
+      ownerMeAttempted: Boolean(input?.ownerMeAttempted),
+      ownerMeStatus: (() => {
+        const status = Math.floor(Number(input?.ownerMeStatus) || 0);
+        return status >= 100 && status <= 999 ? status : 0;
+      })(),
       lastError: sanitizeDiagnosticText(input?.lastError || ""),
       at: normalizeText(input?.at || ""),
     };
@@ -900,7 +906,7 @@
    * registra apenas identificado sim/não e a fonte.
    */
   const OWNER_SOURCE_PRIORITY = [
-    "nav-me", "nav-label", "nav-photo", "embedded-viewer", "sidebar-card", "nav-single",
+    "in-me", "nav-me", "nav-label", "nav-photo", "embedded-viewer", "sidebar-card", "nav-single",
   ];
 
   function pushOwnerCandidate(out, rawIdentifier, source) {
@@ -1048,6 +1054,142 @@
 
   function extractOwnerIdentifierFromHtml(html) {
     return resolveOwnerIdentifier(extractOwnerCandidatesFromHtml(html)).identifier;
+  }
+
+  /**
+   * Dono sem heurística de layout: GET same-origin em /in/me seguindo
+   * o redirecionamento e lendo só a URL final (/in/<slug>/). No layout
+   * real nenhuma fonte da página identificou o dono (diagnóstico de
+   * 20/12/2026: "dono identificado: nao") e ele vazava pela colheita
+   * de dados embutidos. Uma consulta por sessão do painel, contando
+   * no teto de consultas existente, corpo da resposta descartado sem
+   * ler, slug só na memória da sessão. Falha é invisível: quem chama
+   * cai para as fontes da página. 401/403/429 param as consultas
+   * diretas da sessão, como no complemento.
+   */
+  function parseOwnerSlugFromMeUrl(finalUrl) {
+    let url = null;
+    try {
+      url = new URL(String(finalUrl ?? ""));
+    } catch (_) {
+      return "";
+    }
+    if (url.protocol !== "https:"
+      || !["www.linkedin.com", "linkedin.com"].includes(url.hostname)) {
+      return "";
+    }
+    const match = url.pathname.match(/^\/in\/([^/]+)\/?$/);
+    if (!match) {
+      return "";
+    }
+    const identifier = normalizePublicIdentifier(decodeUriComponentSafe(match[1]));
+    if (identifier === "me" || !isLikelyPublicIdentifier(identifier)) {
+      return "";
+    }
+    return identifier;
+  }
+
+  async function resolveOwnerViaInMe(deps) {
+    const empty = { identifier: "", source: "", identified: false, attempted: false, status: 0 };
+    if (typeof deps?.fetchFn !== "function") {
+      return empty;
+    }
+    if (deps.isBlocked && deps.isBlocked()) {
+      return { ...empty, skipped: true };
+    }
+    if (deps.signal?.aborted) {
+      return { ...empty, aborted: true };
+    }
+    if (deps.beforeRequest) {
+      await deps.beforeRequest();
+    }
+    // Parar durante a espera do teto: nenhuma consulta foi enviada.
+    if (deps.signal?.aborted) {
+      return { ...empty, aborted: true };
+    }
+    let response = null;
+    try {
+      response = await deps.fetchFn("https://www.linkedin.com/in/me", {
+        method: "GET",
+        credentials: "include",
+        redirect: "follow",
+        headers: { accept: "text/html,application/xhtml+xml" },
+        signal: deps.signal,
+      });
+    } catch (_) {
+      return { ...empty, attempted: true, aborted: Boolean(deps.signal?.aborted) };
+    }
+    const status = Math.floor(Number(response?.status) || 0);
+    // Só a URL final interessa: o corpo é descartado sem ler nem guardar.
+    try {
+      const cancel = response?.body?.cancel?.();
+      if (cancel && typeof cancel.catch === "function") {
+        cancel.catch(() => {});
+      }
+    } catch (_) {
+      // Corpo não cancelável termina sozinho; nada foi guardado.
+    }
+    if ([401, 403, 429].includes(status)) {
+      if (deps.onBlocked) {
+        deps.onBlocked(status);
+      }
+      return { ...empty, attempted: true, status, blocked: true };
+    }
+    if (!response?.ok) {
+      return { ...empty, attempted: true, status };
+    }
+    const identifier = parseOwnerSlugFromMeUrl(response.url || "");
+    return {
+      identifier,
+      source: identifier ? "in-me" : "",
+      identified: Boolean(identifier),
+      attempted: true,
+      status,
+    };
+  }
+
+  /**
+   * Cache de sessão do painel: duas varreduras, uma consulta só.
+   * Tentativa que nem saiu (Parar antes do envio) não fica em cache,
+   * para a próxima varredura poder tentar; resposta, falha de rede e
+   * 401/403/429 ficam — repetir consulta barrada é o que não pode.
+   */
+  function createInMeOwnerResolver(deps) {
+    let cached = null;
+    return {
+      resolve(signal) {
+        if (!cached) {
+          cached = resolveOwnerViaInMe({ ...deps, signal }).then((result) => {
+            if (!result.attempted && !result.skipped) {
+              cached = null;
+            }
+            return result;
+          });
+        }
+        return cached;
+      },
+    };
+  }
+
+  /** /in/me manda; sem ele, valem as fontes da página; sem nenhuma, ninguém é excluído. */
+  function combineOwnerResolution(meResult, pageResolved) {
+    if (meResult?.identifier) {
+      return { identifier: meResult.identifier, source: "in-me", identified: true, conflict: false };
+    }
+    if (pageResolved?.identified && pageResolved.identifier) {
+      return {
+        identifier: pageResolved.identifier,
+        source: pageResolved.source || "",
+        identified: true,
+        conflict: false,
+      };
+    }
+    return {
+      identifier: "",
+      source: pageResolved?.source || "",
+      identified: false,
+      conflict: Boolean(pageResolved?.conflict),
+    };
   }
 
   /** Plural simples de contador: 1 match / 2 matches, 1 perfil / 2 perfis. */
@@ -1308,6 +1450,10 @@
     extractOwnerIdentifierFromHtml,
     extractOwnerCandidatesFromHtml,
     resolveOwnerIdentifier,
+    parseOwnerSlugFromMeUrl,
+    resolveOwnerViaInMe,
+    createInMeOwnerResolver,
+    combineOwnerResolution,
     pluralNoun,
     returnToTopPlan,
     scanEndReasonKind,

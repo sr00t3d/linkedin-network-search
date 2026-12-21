@@ -39,7 +39,11 @@ Honest limits, on purpose:
   page yields too little does it try the same internal endpoint the
   LinkedIn web app uses, as an optional complement — if that fails, the
   scan still finishes with what the page gave. Pauses between pages and
-  a cap of 20 requests per minute throughout.
+  a cap of 20 requests per minute throughout. Once per panel session it
+  also asks LinkedIn who you are (the same `/in/me` address your browser
+  uses), so you never show up as your own lead; that request counts in
+  the same cap, the answer never leaves your browser, and your profile
+  address is kept only in memory while the panel is open.
 - A scan reads up to 1,000 profiles (Network) or 12–14 result pages
   (Market) and says so clearly when the result is partial — at the
   cap, or when the list stops loading before covering the total the

@@ -30,10 +30,14 @@ Relançamento profissional: mesma ideia, acabamento de produto.
   declara parcial com os números — incompleto nunca se apresenta
   como completo. Antes de encerrar, ela espera mais, tenta o outro
   contêiner de rolagem e relê o fim da lista, sempre em ritmo
-  humano. E o dono da conta não aparece mais como lead: ele é
-  identificado por várias fontes da própria página (navegação, foto
-  do topo, card lateral, dados embutidos) e, se elas discordarem,
-  ninguém é excluído por chute. A leitura da Rede começa do topo da
+  humano. E o dono da conta não aparece mais como lead: uma vez por
+  sessão do painel, a extensão pergunta ao LinkedIn quem é você (o
+  mesmo endereço `/in/me` que o navegador usa, contando no teto de
+  consultas e sem guardar nada), com as fontes da própria página
+  (navegação, foto do topo, card lateral, dados embutidos) como
+  reserva; sem identificação nenhuma, ninguém é excluído por chute.
+  O diagnóstico registra se essa consulta foi tentada e o status
+  dela, sem nenhum dado pessoal. A leitura da Rede começa do topo da
   lista, para a cobertura não depender de onde a página estava
   rolada, e o resultado parcial diz o motivo em linguagem simples
   (lista que parou de carregar, limite de segurança ou busca que

@@ -39,7 +39,12 @@ Limites honestos, de propósito:
   página rende pouco ela tenta o mesmo endpoint interno que o próprio
   LinkedIn usa, como complemento opcional — se falhar, a varredura
   conclui com o que a página deu. Pausas entre páginas e teto de 20
-  consultas por minuto o tempo todo.
+  consultas por minuto o tempo todo. Uma vez por sessão do painel, ela
+  também pergunta ao LinkedIn quem é você (o mesmo endereço `/in/me`
+  que o navegador usa), para você não aparecer como lead de si mesmo;
+  essa consulta conta no mesmo teto, a resposta nunca sai do seu
+  navegador e o seu endereço de perfil fica só na memória enquanto o
+  painel está aberto.
 - Uma varredura lê até 1.000 perfis (Rede) ou 12–14 páginas de
   resultado (Mercado) e avisa claramente quando o resultado é
   parcial — no teto ou quando a lista para de carregar antes de

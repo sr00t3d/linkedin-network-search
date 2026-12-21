@@ -23,7 +23,9 @@ mensagens nem convites em seu nome; lê só o que a sua sessão logada já
 pode ver — primeiro os perfis da própria página; a consulta interna do
 LinkedIn só complementa quando a página rende pouco e, se falhar, a
 varredura conclui com a leitura da página. Pausas entre páginas e teto
-de consultas por minuto para proteger sua conta.
+de consultas por minuto para proteger sua conta. Uma vez por sessão do
+painel, ela pergunta ao LinkedIn quem é você (o endereço `/in/me` do
+navegador), para você não aparecer como lead de si mesmo.
 
 - Instalar: https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml
 - Código-fonte: https://github.com/sr00t3d/linkedin-network-search
@@ -48,7 +50,9 @@ Free, unlimited, no password, 100% local, and open source. Nothing leaves
 your browser: no account, no server, no tracking. It never sends messages
 or connection requests on your behalf; it reads only what your signed-in
 session can already see, with pauses between pages and a per-minute
-request cap to protect your account.
+request cap to protect your account. Once per panel session it asks
+LinkedIn who you are (your browser's `/in/me` address), so you never
+show up as your own lead.
 
 - Install: https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml
 - Source code: https://github.com/sr00t3d/linkedin-network-search
