@@ -75,7 +75,8 @@
     liveCounterTimer: null,
     scanAbortController: null,
     ownerIdentifier: "",
-    scanMeta: { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null },
+    ownerSource: "",
+    scanMeta: { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "" },
   };
   const scrollLockState = {
     locked: false,
@@ -297,6 +298,8 @@
         knownTotalIsFloor: state.scanMeta.knownTotalIsFloor,
         endReason: state.scanMeta.endReason,
         completeness: state.scanMeta.completeness?.reason || "",
+        ownerIdentified: state.scanMeta.ownerIdentified,
+        ownerSource: state.scanMeta.ownerSource,
         lastError: state.lastError,
         at: new Date().toISOString(),
       })
@@ -338,46 +341,33 @@
   }
 
   /**
-   * Identifica o dono da conta só de fonte confiante (bloco Eu/Me
-   * da navegação). Sem identificação, ninguém é excluído por chute.
-   * O slug vive só nesta sessão; nada é guardado.
+   * Identifica o dono da conta por várias fontes confiantes (nav,
+   * foto do header, viewer embutido, card lateral), com regra de
+   * conflito: fontes discordando não excluem ninguém. O slug vive
+   * só nesta sessão; o diagnóstico guarda só identificado e fonte.
    */
   function detectOwnerIdentifier() {
     try {
-      const meLink = document.querySelector('.global-nav__me a[href*="/in/"]');
-      const fromNav = extractIdentifierFromHref(meLink?.getAttribute("href") || meLink?.href || "");
-      if (fromNav) {
-        state.ownerIdentifier = fromNav;
-        return fromNav;
-      }
-      const labels = ["eu", "me", "ver perfil", "view profile", "meu perfil", "my profile"];
-      const navAnchors = [...document.querySelectorAll('header a[href*="/in/"], nav a[href*="/in/"]')];
-      for (const anchor of navAnchors) {
-        const label = normalizeText(anchor.getAttribute("aria-label") || anchor.getAttribute("title") || "")
-          .toLowerCase();
-        if (labels.includes(label)) {
-          const identifier = extractIdentifierFromHref(anchor.getAttribute("href") || anchor.href || "");
-          if (identifier) {
-            state.ownerIdentifier = identifier;
-            return identifier;
-          }
-        }
-      }
-      if (Shared?.extractOwnerIdentifierFromHtml) {
-        const fromHtml = Shared.extractOwnerIdentifierFromHtml(
-          document.documentElement?.innerHTML || ""
+      if (Shared?.extractOwnerCandidatesFromHtml && Shared?.resolveOwnerIdentifier) {
+        const resolved = Shared.resolveOwnerIdentifier(
+          Shared.extractOwnerCandidatesFromHtml(document.documentElement?.innerHTML || "")
         );
-        if (fromHtml) {
-          state.ownerIdentifier = fromHtml;
-          return fromHtml;
-        }
+        state.ownerIdentifier = resolved.identifier;
+        state.ownerSource = resolved.source;
+        state.scanMeta.ownerIdentified = resolved.identified;
+        state.scanMeta.ownerSource = resolved.source;
+        return resolved.identifier;
       }
     } catch (_) {
       // Sem identificação confiante, ninguém é excluído.
     }
     state.ownerIdentifier = "";
+    state.ownerSource = "";
+    state.scanMeta.ownerIdentified = false;
+    state.scanMeta.ownerSource = "";
     return "";
   }
+
 
   /**
    * Total que a própria página exibe ("3.003 pessoas estão seguindo
@@ -421,6 +411,33 @@
     } catch (_) {
       return String(number);
     }
+  }
+
+  function matchesLabel(count) {
+    const noun = Shared ? Shared.pluralNoun(count, "match", "matches") : (Number(count) === 1 ? "match" : "matches");
+    return `${formatCount(count)} ${noun}`;
+  }
+
+  function profilesLabel(count) {
+    const noun = Shared
+      ? Shared.pluralNoun(count, t("perfil", "profile"), t("perfis", "profiles"))
+      : (Number(count) === 1 ? t("perfil", "profile") : t("perfis", "profiles"));
+    return `${formatCount(count)} ${noun}`;
+  }
+
+  function profilesReadLabel(count) {
+    const participle = Shared
+      ? Shared.pluralNoun(count, t("lido", "read"), t("lidos", "read"))
+      : (Number(count) === 1 ? t("lido", "read") : t("lidos", "read"));
+    return `${profilesLabel(count)} ${participle}`;
+  }
+
+  // Header/nav/aside/footer são a moldura da página (perfil próprio,
+  // sugestões), não a lista que o usuário mandou ler.
+  function isInPageChrome(anchor) {
+    return Boolean(anchor?.closest?.(
+      "header, nav, aside, footer, .global-nav, .scaffold-layout__sidebar"
+    ));
   }
 
   function getMetaForRow(row) {
@@ -1890,7 +1907,7 @@
         t("Perfis lidos", "Profiles read")
       );
       updateProgressStatus(
-        `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${state.matches.length} matches ${t("até agora", "so far")}.`
+        `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${matchesLabel(state.matches.length)} ${t("até agora", "so far")}.`
       );
       if (fetchedCount < pageSize) {
         break;
@@ -1967,7 +1984,7 @@
     const excludeOverlay = options.excludeOverlay !== false;
     const trackSeen = options.trackSeen instanceof Set ? options.trackSeen : null;
     const anchors = [...root.querySelectorAll('a[href*="/in/"]')]
-      .filter((anchor) => !excludeOverlay || !anchor.closest("#lns-overlay"));
+      .filter((anchor) => (!excludeOverlay || !anchor.closest("#lns-overlay")) && !isInPageChrome(anchor));
     const results = [];
     const seen = new Set();
 
@@ -2246,7 +2263,7 @@
       publishProgress();
       updateProgress(0, maxPages, t("Mercado", "Market"));
       updateProgressStatus(
-        `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${state.matches.length} matches ${t("até agora", "so far")}.`
+        `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${matchesLabel(state.matches.length)} ${t("até agora", "so far")}.`
       );
     }
 
@@ -2301,7 +2318,7 @@
       noGrowth = grown ? 0 : (noGrowth + 1);
 
       updateProgressStatus(
-        `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${state.matches.length} matches ${t("até agora", "so far")} `
+        `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${matchesLabel(state.matches.length)} ${t("até agora", "so far")} `
         + `(${t("página", "page")} ${page}/${maxPages}).`
       );
 
@@ -2333,7 +2350,7 @@
     if (fetchFailed && !state.stopRequested) {
       updateStatus(
         `${t("Mercado", "Market")}: ${t("a busca parou de responder, mas mantive o que já tinha lido", "the search stopped answering, but I kept what I had already read")}. `
-        + `${state.scanned} ${t("perfis lidos", "profiles read")}. Matches ${state.matches.length}.`
+        + `${profilesReadLabel(state.scanned)}. Matches: ${matchesLabel(state.matches.length)}.`
       );
     }
   }
@@ -2399,7 +2416,7 @@
 
     state.truncationNotice = "";
     state.lastError = "";
-    state.scanMeta = { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null };
+    state.scanMeta = { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "" };
     detectOwnerIdentifier();
     if (state.sourceMode === "network") {
       const known = readKnownListTotal();
@@ -2453,13 +2470,20 @@
       const noticeSuffix = state.truncationNotice ? ` ${state.truncationNotice}` : "";
       if (outcome.stopped) {
         updateStatus(
-          `${t("Parado por você", "Stopped by you")}: ${state.scanned} ${t("perfis lidos", "profiles read")}, ${state.matches.length} matches — `
+          `${t("Parado por você", "Stopped by you")}: ${profilesReadLabel(state.scanned)}, ${matchesLabel(state.matches.length)} — `
           + t("resultado parcial, já pode usar, organizar e exportar.", "partial result, ready to use, organize, and export."),
           { announce: true }
         );
       } else if (outcome.partial) {
         const knownTotal = state.scanMeta.knownTotal || 0;
-        const partialDetail = mode === "market"
+        const endKind = Shared?.scanEndReasonKind
+          ? Shared.scanEndReasonKind(state.scanMeta.endReason)
+          : "";
+        const partialDetail = endKind === "cap"
+          ? t("Parei no limite de segurança desta varredura; pode haver mais perfis além do que foi lido.", "I stopped at this scan's safety limit; there may be more profiles beyond what was read.")
+          : endKind === "fetch-failed"
+          ? t("A busca parou de responder; mantive o que já tinha lido e não repeti a consulta.", "The search stopped answering; I kept what I had already read and did not repeat the query.")
+          : mode === "market"
           ? t("Pode haver mais perfis além do que foi lido.", "There may be more profiles beyond what was read.")
           : knownTotal > state.scanned
           ? t(
@@ -2472,8 +2496,8 @@
           );
         updateStatus(
           `${t("Parcial", "Partial")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}). `
-          + `${state.matches.length} matches ${t("em", "in")} ${state.scanned} ${t("perfis", "profiles")}. ${partialDetail}`
-          + noticeSuffix,
+          + `${matchesLabel(state.matches.length)} ${t("em", "in")} ${profilesLabel(state.scanned)}. ${partialDetail}`
+          + (endKind === "cap" ? "" : noticeSuffix),
           { announce: true }
         );
       } else if (state.matches.length === 0) {
@@ -2484,7 +2508,7 @@
         );
       } else {
         updateStatus(
-          `${t("Concluído", "Completed")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}). ${state.matches.length} matches ${t("em", "in")} ${state.scanned} ${t("perfis", "profiles")}.`
+          `${t("Concluído", "Completed")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}). ${matchesLabel(state.matches.length)} ${t("em", "in")} ${profilesLabel(state.scanned)}.`
           + noticeSuffix
         );
       }
@@ -3169,7 +3193,7 @@
     const ids = new Set();
     const anchors = document.querySelectorAll('a[href*="/in/"]');
     anchors.forEach((anchor) => {
-      if (anchor.closest("#lns-overlay")) {
+      if (anchor.closest("#lns-overlay") || isInPageChrome(anchor)) {
         return;
       }
       const id = extractIdentifierFromHref(anchor.getAttribute("href") || anchor.href || "");
@@ -3444,6 +3468,30 @@
 
     unlockPageScroll();
     try {
+      // Começar do topo: a cobertura não depende de onde a página
+      // estava rolada. Uma rolagem só, espera em ritmo humano, e a
+      // posição original volta no finally (fim ou Parar).
+      if (source === "Rede" && !state.stopRequested) {
+        const topPlan = Shared?.returnToTopPlan
+          ? Shared.returnToTopPlan(initialScrollTop, initialWindowScrollTop)
+          : { shouldReturn: Math.max(initialScrollTop, initialWindowScrollTop) > 24, waitBaseMs: 900, waitJitterMs: 400 };
+        if (topPlan.shouldReturn) {
+          updateProgressStatus(t(
+            "Voltando ao topo da lista para ler desde o começo...",
+            "Returning to the top of the list to read from the beginning..."
+          ));
+          try {
+            window.scrollTo({ top: 0, behavior: "auto" });
+            if (!usingWindow && scrollContainer) {
+              scrollContainer.scrollTo({ top: 0, behavior: "auto" });
+            }
+          } catch (_) {
+            // Se não der para voltar, a leitura segue de onde está
+            // e a completude declara o que foi lido.
+          }
+          await jitterSleep(topPlan.waitBaseMs, topPlan.waitJitterMs);
+        }
+      }
       // Colheita inicial sem rolar: perfis já presentes no HTML/JSON
       // embutido da página que o usuário abriu, deduplicados com o
       // que a leitura dos cards vai trazer nos passes seguintes.
@@ -3490,7 +3538,7 @@
         noGrowth = stillGrowing ? 0 : (noGrowth + 1);
 
         updateProgressStatus(
-          `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${state.matches.length} matches ${t("até agora", "so far")}.`
+          `${t("Lendo perfis", "Reading profiles")}... ${state.scanned} ${t("escaneados", "scanned")}, ${matchesLabel(state.matches.length)} ${t("até agora", "so far")}.`
         );
 
         if (state.scanned >= MAX_NETWORK_PROFILES) {
@@ -3788,6 +3836,10 @@
       `matches: ${state.matches.length}`,
       `visiveis: ${getVisibleRows().length}`,
       `contatos com status/nota: ${Object.keys(state.contactMeta || {}).length}`,
+      `total conhecido: ${state.scanMeta.knownTotal || "(desconhecido)"}${state.scanMeta.knownTotalIsFloor ? "+" : ""}`,
+      `motivo do fim: ${state.scanMeta.endReason || "(nenhum)"}`,
+      `completude: ${state.scanMeta.completeness?.reason || "(nenhuma)"}`,
+      `dono identificado: ${state.scanMeta.ownerIdentified ? "sim" : "nao"}${state.scanMeta.ownerSource ? ` (fonte: ${state.scanMeta.ownerSource})` : ""}`,
       `ultimo erro: ${(Shared ? Shared.sanitizeDiagnosticText(state.lastError) : state.lastError) || "(nenhum)"}`,
       `aviso: ${state.truncationNotice || "(nenhum)"}`,
       `navegador: ${navigator.userAgent}`,

@@ -679,6 +679,12 @@
       knownTotalIsFloor: Boolean(input?.knownTotalIsFloor),
       endReason: normalizeText(input?.endReason || "").slice(0, 40),
       completeness: normalizeText(input?.completeness || "").slice(0, 40),
+      // Dono: só identificado sim/não e a fonte, nunca o slug.
+      ownerIdentified: Boolean(input?.ownerIdentified),
+      ownerSource: ["nav-me", "nav-label", "nav-photo", "embedded-viewer", "sidebar-card", "nav-single", "conflict"]
+        .includes(normalizeText(input?.ownerSource || ""))
+        ? normalizeText(input.ownerSource)
+        : "",
       lastError: sanitizeDiagnosticText(input?.lastError || ""),
       at: normalizeText(input?.at || ""),
     };
@@ -883,27 +889,210 @@
   }
 
   /**
-   * Slug do dono da conta, só de fonte confiante: o bloco "Eu/Me"
-   * da navegação global. Sem isso, devolve "" e ninguém é excluído
-   * por chute. Nada é guardado: vive só na sessão da varredura.
+   * Dono da conta, só de fonte confiante e sem chute. O layout real
+   * já escondeu o link "Eu/Me" atrás de botão com foto (o slug só
+   * aparece no menu aberto), então uma fonte só não basta. Fontes:
+   * bloco Eu/Me da navegação, rótulo Eu/Me/Yo no header/nav, foto
+   * do próprio perfil no header/nav, viewer nos dados embutidos e
+   * card lateral do perfil próprio. Se as fontes discordarem entre
+   * si, ninguém é excluído: conflito não vira chute. Nada é
+   * guardado: o slug vive só na sessão da varredura e o diagnóstico
+   * registra apenas identificado sim/não e a fonte.
    */
-  function extractOwnerIdentifierFromHtml(html) {
+  const OWNER_SOURCE_PRIORITY = [
+    "nav-me", "nav-label", "nav-photo", "embedded-viewer", "sidebar-card", "nav-single",
+  ];
+
+  function pushOwnerCandidate(out, rawIdentifier, source) {
+    const identifier = normalizePublicIdentifier(decodeUriComponentSafe(rawIdentifier || ""));
+    if (!isLikelyPublicIdentifier(identifier)) {
+      return;
+    }
+    if (!out.some((item) => item.identifier === identifier && item.source === source)) {
+      out.push({ identifier, source });
+    }
+  }
+
+  function anchorsInHtmlSegment(segment) {
+    const anchors = [];
+    const pattern = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+    let match;
+    while ((match = pattern.exec(segment)) !== null) {
+      const attrs = match[1] || "";
+      const href = attrs.match(/href="[^"]*\/in\/([^/"?#]+)/i);
+      if (!href) {
+        continue;
+      }
+      const label = normalizeText(
+        (attrs.match(/(?:aria-label|title)="([^"]*)"/i) || [])[1] || ""
+      ).toLowerCase();
+      const inner = match[2] || "";
+      const imgClass = normalizeText(
+        (inner.match(/<img\b[^>]*class="([^"]*)"/i) || [])[1] || ""
+      );
+      const text = normalizeText(inner.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").toLowerCase();
+      anchors.push({ identifier: href[1], label, imgClass, text, hasImg: /<img\b/i.test(inner) });
+    }
+    return anchors;
+  }
+
+  function htmlTagSegments(source, tag) {
+    const segments = [];
+    const pattern = new RegExp(`<${tag}\\b[\\s\\S]*?<\\/${tag}>`, "gi");
+    let match;
+    while ((match = pattern.exec(source)) !== null) {
+      segments.push(match[0]);
+    }
+    return segments;
+  }
+
+  function extractOwnerCandidatesFromHtml(html) {
     const source = String(html ?? "");
-    const patterns = [
-      /global-nav__me[\s\S]{0,1600}?href="[^"]*\/in\/([^/"?#]+)/i,
-      /href="[^"]*\/in\/([^/"?#]+)[^"]*"[^>]{0,300}?(?:aria-label|title)="(?:Eu|Me|Ver perfil|View profile|Meu perfil|My profile)"/i,
-      /(?:aria-label|title)="(?:Eu|Me|Ver perfil|View profile|Meu perfil|My profile)"[^>]{0,300}?href="[^"]*\/in\/([^/"?#]+)/i,
-    ];
-    for (const pattern of patterns) {
-      const match = source.match(pattern);
-      if (match) {
-        const identifier = normalizePublicIdentifier(decodeUriComponentSafe(match[1]));
+    const candidates = [];
+    if (!source) {
+      return candidates;
+    }
+    // Bloco Eu/Me clássico da navegação global.
+    const meMatch = source.match(/global-nav__me(?![-\w])[\s\S]{0,1600}?href="[^"]*\/in\/([^/"?#]+)/i);
+    if (meMatch) {
+      pushOwnerCandidate(candidates, meMatch[1], "nav-me");
+    }
+    // Header/nav: rótulo Eu/Me/Yo, foto do próprio perfil ou o
+    // único perfil linkado ali. Card da lista não entra: só header/nav.
+    const headerNav = [...htmlTagSegments(source, "header"), ...htmlTagSegments(source, "nav")].join("\n");
+    if (headerNav) {
+      const anchors = anchorsInHtmlSegment(headerNav);
+      const labels = ["eu", "me", "yo", "ver perfil", "view profile", "meu perfil", "my profile", "ver mi perfil", "mi perfil"];
+      const photoIds = new Set();
+      const allIds = new Set();
+      for (const anchor of anchors) {
+        const identifier = normalizePublicIdentifier(decodeUriComponentSafe(anchor.identifier));
         if (isLikelyPublicIdentifier(identifier)) {
-          return identifier;
+          allIds.add(identifier);
+        }
+        if (labels.includes(anchor.label) || labels.includes(anchor.text)) {
+          pushOwnerCandidate(candidates, anchor.identifier, "nav-label");
+        }
+        if (/me-photo|profile-member-photo|global-nav__me-photo/i.test(anchor.imgClass)) {
+          pushOwnerCandidate(candidates, anchor.identifier, "nav-photo");
+        }
+        if (anchor.hasImg && isLikelyPublicIdentifier(identifier)) {
+          photoIds.add(identifier);
         }
       }
+      // Foto sem texto "Eu": se só um perfil tem foto no header/nav,
+      // é o avatar do dono; com vários, não dá para saber qual.
+      if (photoIds.size === 1) {
+        pushOwnerCandidate(candidates, [...photoIds][0], "nav-photo");
+      }
+      if (allIds.size === 1) {
+        pushOwnerCandidate(candidates, [...allIds][0], "nav-single");
+      }
     }
-    return "";
+    // Card lateral do perfil próprio (identity/profile-card). Um
+    // "Ver perfil" solto na lista não conta: precisa do card lateral.
+    const cardMarker = /(?:feed-identity-module|profile-card|identity-module)/gi;
+    let markerMatch;
+    while ((markerMatch = cardMarker.exec(source)) !== null) {
+      const slice = source.slice(markerMatch.index, markerMatch.index + 5000)
+        .split(/<\/aside>|<main\b/i)[0];
+      const ids = new Set(
+        anchorsInHtmlSegment(slice)
+          .map((anchor) => normalizePublicIdentifier(decodeUriComponentSafe(anchor.identifier)))
+          .filter((identifier) => isLikelyPublicIdentifier(identifier))
+      );
+      if (ids.size === 1) {
+        pushOwnerCandidate(candidates, [...ids][0], "sidebar-card");
+      }
+    }
+    // Viewer nos dados embutidos: publicIdentifier associado ao
+    // usuário logado, nunca um publicIdentifier qualquer da lista.
+    const embeddedPatterns = [
+      /"viewerPublicIdentifier"\s*:\s*"([^"]+)"/,
+      /\\"viewerPublicIdentifier\\"\s*:\s*\\"([^\\"]+)\\"/,
+      /"viewer"\s*:\s*\{[\s\S]{0,900}?"publicIdentifier"\s*:\s*"([^"]+)"/,
+      /\\"viewer\\"\s*:\s*\{[\s\S]{0,900}?\\"publicIdentifier\\"\s*:\s*\\"([^\\"]+)\\"/,
+      /"currentMember"\s*:\s*\{[\s\S]{0,900}?"publicIdentifier"\s*:\s*"([^"]+)"/,
+      /\\"currentMember\\"\s*:\s*\{[\s\S]{0,900}?\\"publicIdentifier\\"\s*:\s*\\"([^\\"]+)\\"/,
+    ];
+    for (const pattern of embeddedPatterns) {
+      const match = source.match(pattern);
+      if (match) {
+        pushOwnerCandidate(candidates, match[1], "embedded-viewer");
+      }
+    }
+    return candidates;
+  }
+
+  /** Resolve os candidatos: concordância ou fonte única exclui;
+   * conflito entre fontes não exclui ninguém. */
+  function resolveOwnerIdentifier(candidates) {
+    const valid = (Array.isArray(candidates) ? candidates : [])
+      .map((item) => ({
+        identifier: normalizePublicIdentifier(decodeUriComponentSafe(item?.identifier || "")),
+        source: normalizeText(item?.source || ""),
+      }))
+      .filter((item) => isLikelyPublicIdentifier(item.identifier) && OWNER_SOURCE_PRIORITY.includes(item.source));
+    const distinct = [...new Set(valid.map((item) => item.identifier))];
+    if (distinct.length === 0) {
+      return { identifier: "", source: "", identified: false, conflict: false };
+    }
+    if (distinct.length > 1) {
+      return { identifier: "", source: "conflict", identified: false, conflict: true };
+    }
+    const source = OWNER_SOURCE_PRIORITY.find(
+      (name) => valid.some((item) => item.source === name)
+    ) || valid[0].source;
+    return { identifier: distinct[0], source, identified: true, conflict: false };
+  }
+
+  function extractOwnerIdentifierFromHtml(html) {
+    return resolveOwnerIdentifier(extractOwnerCandidatesFromHtml(html)).identifier;
+  }
+
+  /** Plural simples de contador: 1 match / 2 matches, 1 perfil / 2 perfis. */
+  function pluralNoun(count, singular, plural) {
+    return Number(count) === 1 ? singular : plural;
+  }
+
+  /**
+   * Começar a leitura da Rede do topo: a cobertura não pode depender
+   * de onde a página estava rolada (varredura anterior deixa a lista
+   * no meio e o começo fica de fora). Voltar ao topo é uma rolagem
+   * só, com espera em ritmo humano para a lista entregar o começo;
+   * a posição original é restaurada ao fim/parar por quem chama.
+   */
+  function returnToTopPlan(initialTop, alternateTop) {
+    const farthest = Math.max(
+      Math.max(0, Number(initialTop) || 0),
+      Math.max(0, Number(alternateTop) || 0)
+    );
+    return {
+      shouldReturn: farthest > 24,
+      waitBaseMs: 900,
+      waitJitterMs: 400,
+    };
+  }
+
+  /** Motivo do fim em categoria que o status explica sem jargão. */
+  function scanEndReasonKind(endReason) {
+    const reason = normalizeText(endReason || "");
+    if (["profile-cap", "page-cap", "scroll-cap"].includes(reason)) {
+      return "cap";
+    }
+    if (reason === "fetch-failed") {
+      return "fetch-failed";
+    }
+    if (["no-growth", "bottom", "list-stopped"].includes(reason)) {
+      return "list-stopped";
+    }
+    if (reason === "stopped") {
+      return "stopped";
+    }
+    if (reason === "pages-exhausted" || reason === "known-total-covered") {
+      return "complete";
+    }
+    return "unknown";
   }
 
   /** A linha/chave é o próprio dono da conta? Só com dono identificado. */
@@ -1117,6 +1306,11 @@
     parseKnownListTotal,
     assessScanCompleteness,
     extractOwnerIdentifierFromHtml,
+    extractOwnerCandidatesFromHtml,
+    resolveOwnerIdentifier,
+    pluralNoun,
+    returnToTopPlan,
+    scanEndReasonKind,
     isOwnerProfile,
     scanOutcome,
     SCAN_PACING,
