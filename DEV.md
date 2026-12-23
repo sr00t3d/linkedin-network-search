@@ -32,7 +32,7 @@ gerados pelo mesmo build; submissão é manual, com aprovação do dono.
 
 - **Rede** (inversão de dependência, 20/12/2026): caminho principal é
   a leitura da página — cards ancorados em links `/in/<id>`, rolagem
-  automática com jitter, teto de 1.000 perfis e parada sem perfis
+  automática com jitter, teto de 500 perfis e parada sem perfis
   novos. O endpoint interno
   (`/voyager/api/relationships/dash/connections`, CSRF da sessão) é só
   acelerador opcional quando a página rende menos de 200 perfis:
@@ -50,8 +50,13 @@ gerados pelo mesmo build; submissão é manual, com aprovação do dono.
 - Pausa com variação entre páginas em todos os scanners e teto de
   **20 consultas/minuto** (janela deslizante) cobrindo Rede, Mercado
   e enriquecimento de nomes.
-- Tetos por varredura com aviso visível ao usuário: 1.000 conexões
+- Tetos por varredura com aviso visível ao usuário: 500 perfis
   (Rede), 12–14 páginas (Mercado).
+- Cooldown anti-ban persistido (`lns_cooldown_v1`): varredura com
+  300+ perfis ou Mercado completo => 15 min antes da próxima;
+  sinal 429/403 ou verificação/captcha detectado na página =>
+  parada imediata com parcial preservado e 24 h de pausa. Trocar
+  de modo/fechar painel não contorna (relê do storage).
 - Permissões mínimas: `scripting` + `storage`, host só
   `https://www.linkedin.com/*`. Sem `eval`, sem código remoto.
 - Links de perfil validados (https + host LinkedIn) antes de abrir/copiar.

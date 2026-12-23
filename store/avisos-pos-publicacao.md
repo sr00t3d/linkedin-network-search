@@ -21,7 +21,7 @@ Sugestão de post (produto próprio, novidade real, sem link de afiliado):
 
 "Relancei minha extensão de triagem do LinkedIn: digita o nicho
 (devops, sre -junior), ela pontua suas conexões pelo cargo e organiza
-com status e notas. Grátis, sem limite, sem senha, tudo local no
+com status e notas. Grátis, sem assinatura, sem senha, tudo local no
 navegador. [LINK]"
 
 Imagem: captura `store/capturas/captura-pt-1280x800.png` (dados

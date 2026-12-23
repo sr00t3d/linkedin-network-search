@@ -6,7 +6,7 @@ LinkedIn Networking Search — triage
 
 ## Summary (max. 132 characters)
 
-Find connections by headline and organize them with status and notes. Free, unlimited, no password, 100% local.
+Find connections by headline and organize them with status and notes. Free, no subscription, no password, 100% local.
 
 ## Long description
 
@@ -30,7 +30,7 @@ What you get:
   who deserves attention.
 - **Export** to CSV and JSON, copy profile links, and back up statuses
   and notes to a file you can restore on another computer.
-- **Free, unlimited, no password, no account**: nothing to subscribe to,
+- **Free, no subscription, no password, no account**: nothing to subscribe to,
   no profile to create.
 - **100% local**: scoring, statuses, and notes stay in your browser.
   No data is sent to any server — there is no server.
@@ -47,12 +47,18 @@ who you are (the same `/in/me` address your browser uses), so you never
 show up as your own lead; if that does not identify you, it makes one
 more identity request to your own session. Both count in the same cap
 and nothing leaves your browser.
-One scan reads up to 1,000 profiles (Network) or 12–14 result pages
+One scan reads up to 500 profiles (Network) or 12–14 result pages
 (Market) and clearly says when the result is partial — at that cap, or
 when the list stops loading before covering the total the page shows. Results
 appear as the reading progresses, with live counters, and the Stop
 button keeps whatever already showed up as a partial result — a big
 network is never a blind wait.
+
+Responsible use, enforced by the extension to protect your account:
+after a large scan (300+ profiles) or a full Market scan, it waits
+15 minutes before the next one; if LinkedIn signals a limit or shows
+a verification/captcha, it stops at once and waits 24 hours. Scan
+now and then, without chaining scans, and use Market in moderation.
 
 What it never does: send messages, connection requests, or anything else
 on your behalf. You decide who to approach; it only organizes the list.

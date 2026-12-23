@@ -1,7 +1,7 @@
 {
   "name": "linkedin-network-search",
   "version": "0.2.0",
-  "description": "Find LinkedIn connections by headline and organize them with status and notes. Free, unlimited, no password, 100% local.",
+  "description": "Find LinkedIn connections by headline and organize them with status and notes. Free, no subscription, no password, 100% local.",
   "main": "background.js",
   "scripts": {
     "check": "node --check background.js && node --check shared.js && node --check contentScript.js && node --check build.js",

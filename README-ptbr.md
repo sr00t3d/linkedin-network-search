@@ -7,7 +7,7 @@ Digite um nicho — `devops, sre -junior` — e a extensão varre suas conexões
 lista organizada para trabalhar de verdade: status, notas, fila do dia e
 exportação em CSV/JSON.
 
-**Grátis, sem limite, sem senha, 100% local e código aberto.**
+**Grátis, sem assinatura, sem senha, 100% local e código aberto.**
 Nada sai do seu navegador. Sem conta, sem servidor, sem rastreamento.
 
 [Instalar na Chrome Web Store](https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml) ·
@@ -46,11 +46,18 @@ Limites honestos, de propósito:
   à sua própria sessão. As duas contam no mesmo teto, as respostas
   nunca saem do seu navegador e o seu endereço de perfil fica só na
   memória enquanto o painel está aberto.
-- Uma varredura lê até 1.000 perfis (Rede) ou 12–14 páginas de
+- Uma varredura lê até 500 perfis (Rede) ou 12–14 páginas de
   resultado (Mercado) e avisa claramente quando o resultado é
   parcial — no teto ou quando a lista para de carregar antes de
   cobrir o total que a própria página mostra. Incompleto nunca se
   apresenta como completo.
+- Uso responsável, imposto pela extensão: depois de varredura
+  grande (300+ perfis) ou Mercado completo, ela espera 15 minutos
+  antes da próxima; se o LinkedIn sinalizar limite ou mostrar
+  verificação/captcha, para na hora e espera 24 horas. Varra de
+  vez em quando, sem emendar varreduras, e use o Mercado com
+  moderação. Isso reduz o risco para sua conta; não torna a
+  leitura automatizada oficialmente permitida.
 - Status e notas ficam no armazenamento local do navegador. Exporte o
   backup se for trocar de computador.
 - Sem afiliação com o LinkedIn ou a Microsoft.

@@ -330,12 +330,146 @@
   }
 
   /**
+   * Endurecimento anti-ban (decisão do Percio em 22/12/2026, conta
+   * e termos acima de velocidade): teto por varredura menor e
+   * pausa obrigatória entre varreduras grandes. Reduz o risco de
+   * restrição da conta; não zera — automação de leitura continua
+   * zona cinzenta dos termos, e a extensão nunca promete o
+   * contrário. Sinal de limite/verificação da plataforma vira
+   * pausa longa: repetir depois de aviso é o que transforma
+   * restrição temporária em problema maior.
+   */
+  const SCAN_SAFETY = {
+    maxProfiles: 500,
+    cooldownVolumeThreshold: 300,
+    cooldownMs: 15 * 60 * 1000,
+    limitCooldownMs: 24 * 60 * 60 * 1000,
+  };
+
+  const COOLDOWN_REASONS = ["volume", "market-complete", "limit-signal", "verification"];
+
+  /**
+   * Pausa após uma varredura: volume relevante (>=300 perfis) ou
+   * Mercado que rodou até o fim pedem 15 min; sinal 429/403 ou
+   * verificação/captcha detectado pedem 24 h. Varredura pequena ou
+   * parada cedo não trava o uso.
+   */
+  function cooldownAfterScan(input) {
+    if (input?.verificationDetected) {
+      return { cooldownMs: SCAN_SAFETY.limitCooldownMs, reason: "verification" };
+    }
+    if (input?.limitSignal) {
+      return { cooldownMs: SCAN_SAFETY.limitCooldownMs, reason: "limit-signal" };
+    }
+    const scanned = Math.max(0, Number(input?.scanned) || 0);
+    if (scanned >= SCAN_SAFETY.cooldownVolumeThreshold) {
+      return { cooldownMs: SCAN_SAFETY.cooldownMs, reason: "volume" };
+    }
+    if (input?.marketCompleted) {
+      return { cooldownMs: SCAN_SAFETY.cooldownMs, reason: "market-complete" };
+    }
+    return { cooldownMs: 0, reason: "" };
+  }
+
+  /** Registro persistível do cooldown: só prazo e motivo, sem dado pessoal. */
+  function buildCooldownRecord(input, nowMs) {
+    const cooldownMs = Math.max(0, Number(input?.cooldownMs) || 0);
+    const reason = COOLDOWN_REASONS.includes(normalizeText(input?.reason || ""))
+      ? normalizeText(input.reason)
+      : "";
+    const now = Math.max(0, Number(nowMs) || 0);
+    if (cooldownMs <= 0 || !reason || now <= 0) {
+      return null;
+    }
+    return { until: now + cooldownMs, reason, setAt: now };
+  }
+
+  /** Cooldown ativo? Registro inválido ou vencido nunca bloqueia. */
+  function cooldownState(record, nowMs) {
+    const until = Number(record?.until) || 0;
+    const now = Number(nowMs) || 0;
+    const reason = COOLDOWN_REASONS.includes(normalizeText(record?.reason || ""))
+      ? normalizeText(record.reason)
+      : "";
+    if (!until || !reason || now <= 0 || until <= now) {
+      return { active: false, remainingMs: 0, until: 0, reason: "" };
+    }
+    return { active: true, remainingMs: until - now, until, reason };
+  }
+
+  /** Tempo restante em linguagem leiga: "45 s", "15 min", "23 h 59 min". */
+  function formatCooldownRemaining(remainingMs, lang) {
+    const ms = Math.max(0, Number(remainingMs) || 0);
+    const totalMinutes = Math.ceil(ms / 60000);
+    if (totalMinutes < 1) {
+      return `${Math.max(1, Math.ceil(ms / 1000))} s`;
+    }
+    if (totalMinutes < 60) {
+      return `${totalMinutes} min`;
+    }
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes > 0 ? `${hours} h ${minutes} min` : `${hours} h`;
+  }
+
+  /**
+   * Verificação/captcha/limite que a própria página mostra (PT/EN):
+   * frases completas de desafio ou restrição, nunca palavra solta
+   * que possa estar numa headline. Detectou, quem chama para na
+   * hora, preserva o parcial e aplica a pausa longa — sem tentar
+   * contornar verificação nenhuma.
+   */
+  const VERIFICATION_PATTERNS = [
+    ["captcha", [
+      "complete the captcha", "resolva o captcha", "digite o captcha",
+      "enter the captcha", "captcha verification", "verificacao captcha",
+      "i'm not a robot", "im not a robot", "nao sou um robo",
+      "verify you are human", "verify you're human",
+      "verifique que voce e humano", "confirme que voce nao e um robo",
+      "prove you are human", "prove que voce e humano",
+    ]],
+    ["verification", [
+      "security verification", "verificacao de seguranca",
+      "identity verification required", "verificacao de identidade necessaria",
+      "we need to verify your identity", "precisamos verificar sua identidade",
+      "verify your identity to continue", "verifique sua identidade para continuar",
+      "confirm your identity to continue", "confirme sua identidade para continuar",
+    ]],
+    ["restriction", [
+      "temporarily restricted", "temporariamente restrita",
+      "temporariamente restrito", "your account has been restricted",
+      "sua conta foi restrita", "account restricted",
+      "unusual activity", "atividade incomum",
+      "suspicious activity detected", "atividade suspeita detectada",
+    ]],
+    ["limit", [
+      "you've reached the limit", "you have reached the limit",
+      "voce atingiu o limite", "atingiu o limite de",
+      "too many requests", "muitas solicitacoes",
+      "rate limit exceeded", "limite de solicitacoes excedido",
+    ]],
+  ];
+
+  function detectVerificationChallenge(text) {
+    const clean = normalizeForMatch(text).replace(/\s+/g, " ");
+    if (!clean) {
+      return { detected: false, kind: "" };
+    }
+    for (const [kind, phrases] of VERIFICATION_PATTERNS) {
+      if (phrases.some((phrase) => clean.includes(phrase))) {
+        return { detected: true, kind };
+      }
+    }
+    return { detected: false, kind: "" };
+  }
+
+  /**
    * Truncamento da leitura da página: parou pelo teto de perfis ou
    * pelo teto de rolagens ainda surgindo perfis novos.
    */
   function pageReadingTruncation(input) {
     const seen = Math.max(0, Number(input?.profilesSeen) || 0);
-    const maxProfiles = Math.max(1, Number(input?.maxProfiles) || 1000);
+    const maxProfiles = Math.max(1, Number(input?.maxProfiles) || SCAN_SAFETY.maxProfiles);
     const passes = Math.max(0, Number(input?.scrollPasses) || 0);
     const maxPasses = Math.max(1, Number(input?.maxScrollPasses) || 1);
     const stillGrowing = Boolean(input?.stillGrowing);
@@ -723,6 +857,14 @@
       ownerVoyagerMeBodyCapHit: Boolean(input?.ownerVoyagerMeBodyCapHit),
       ownerVoyagerMeConflict: Boolean(input?.ownerVoyagerMeConflict),
       ownerConflict: Boolean(input?.ownerConflict),
+      // Cooldown anti-ban: só ativo sim/não, motivo e minutos
+      // restantes, nunca dado pessoal nem prazo absoluto.
+      cooldownActive: Boolean(input?.cooldownActive),
+      cooldownReason: COOLDOWN_REASONS.includes(normalizeText(input?.cooldownReason || ""))
+        ? normalizeText(input.cooldownReason)
+        : "",
+      cooldownRemainingMinutes: Math.min(1440, Math.max(0, Math.ceil(Number(input?.cooldownRemainingMinutes) || 0))),
+      verificationDetected: Boolean(input?.verificationDetected),
       lastError: sanitizeDiagnosticText(input?.lastError || ""),
       at: normalizeText(input?.at || ""),
     };
@@ -897,7 +1039,7 @@
    */
   function assessScanCompleteness(input) {
     const scanned = Math.max(0, Number(input?.scanned) || 0);
-    const maxProfiles = Math.max(1, Number(input?.maxProfiles) || 1000);
+    const maxProfiles = Math.max(1, Number(input?.maxProfiles) || SCAN_SAFETY.maxProfiles);
     const knownTotal = Math.max(0, Number(input?.knownTotal) || 0);
     const knownTotalIsFloor = Boolean(input?.knownTotalIsFloor);
     const endReason = normalizeText(input?.endReason || "");
@@ -1651,6 +1793,9 @@
     if (reason === "stopped") {
       return "stopped";
     }
+    if (reason === "verification") {
+      return "verification";
+    }
     if (reason === "pages-exhausted" || reason === "known-total-covered") {
       return "complete";
     }
@@ -1891,5 +2036,11 @@
     isOpaqueDisplayIdentifier,
     identifierLabelForRow,
     simulateVirtualListScan,
+    SCAN_SAFETY,
+    cooldownAfterScan,
+    buildCooldownRecord,
+    cooldownState,
+    formatCooldownRemaining,
+    detectVerificationChallenge,
   };
 });

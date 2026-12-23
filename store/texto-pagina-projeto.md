@@ -17,7 +17,7 @@ Você digita um nicho — `devops, sre -junior` — e ela varre suas conexões
 lista organizada para trabalhar: status por contato, notas, fila do dia
 e exportação em CSV/JSON, com backup de status e notas em arquivo.
 
-Grátis, sem limite, sem senha, 100% local e código aberto. Nada sai do
+Grátis, sem assinatura, sem senha, 100% local e código aberto. Nada sai do
 seu navegador: sem conta, sem servidor, sem rastreamento. Ela nunca envia
 mensagens nem convites em seu nome; lê só o que a sua sessão logada já
 pode ver — primeiro os perfis da própria página; a consulta interna do
@@ -28,6 +28,10 @@ painel, ela pergunta ao LinkedIn quem é você (o endereço `/in/me` do
 navegador), para você não aparecer como lead de si mesmo; se isso não
 identificar você, ela faz mais uma consulta de identidade à sua
 própria sessão, contando no mesmo teto e sem nada sair do navegador.
+Cada varredura lê até 500 perfis e, depois de uma varredura grande
+ou Mercado completo, a extensão espera 15 minutos antes da próxima;
+se o LinkedIn sinalizar limite ou verificação, para na hora e
+espera 24 horas — uso ocasional, sem emendar varreduras.
 
 - Instalar: https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml
 - Código-fonte: https://github.com/sr00t3d/linkedin-network-search
@@ -48,7 +52,7 @@ people search), scores every headline against the niche, and gives you an
 organized list to work: status per contact, notes, a today queue, and
 CSV/JSON export, with status and notes backup to a file.
 
-Free, unlimited, no password, 100% local, and open source. Nothing leaves
+Free, no subscription, no password, 100% local, and open source. Nothing leaves
 your browser: no account, no server, no tracking. It never sends messages
 or connection requests on your behalf; it reads only what your signed-in
 session can already see, with pauses between pages and a per-minute
@@ -56,7 +60,11 @@ request cap to protect your account. Once per panel session it asks
 LinkedIn who you are (your browser's `/in/me` address), so you never
 show up as your own lead; if that does not identify you, it makes one
 more identity request to your own session, counting in the same cap,
-with nothing leaving your browser.
+with nothing leaving your browser. Each scan reads up to 500 profiles
+and, after a large scan or a full Market scan, the extension waits
+15 minutes before the next one; if LinkedIn signals a limit or
+verification, it stops at once and waits 24 hours — occasional use,
+without chaining scans.
 
 - Install: https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml
 - Source code: https://github.com/sr00t3d/linkedin-network-search

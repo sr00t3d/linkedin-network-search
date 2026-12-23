@@ -6,7 +6,7 @@ LinkedIn Networking Search — triagem
 
 ## Resumo (máx. 132 caracteres)
 
-Ache conexões pelo cargo, organize com status e notas. Grátis, sem limite, sem senha e 100% local no seu navegador.
+Ache conexões pelo cargo, organize com status e notas. Grátis, sem assinatura, sem senha e 100% local no seu navegador.
 
 ## Descrição longa
 
@@ -27,7 +27,7 @@ O que você ganha:
   Qualificado), nota pessoal e fila "Ação hoje" com quem merece atenção.
 - **Exportação** em CSV e JSON, cópia de links e backup de status/notas
   em arquivo, para restaurar em outro computador.
-- **Grátis, sem limite de uso, sem senha e sem conta**: nada para assinar,
+- **Grátis, sem assinatura, sem senha e sem conta**: nada para assinar,
   nenhum perfil para criar.
 - **100% local**: pontuação, status e notas ficam só no seu navegador.
   Nenhum dado é enviado para servidor nenhum — não existe servidor.
@@ -45,11 +45,18 @@ vez por sessão do painel, a extensão pergunta ao LinkedIn quem é você
 lead de si mesmo; se isso não identificar você, ela faz mais uma
 consulta de identidade à sua própria sessão. As duas contam no mesmo
 teto e nada sai do seu navegador. Uma varredura lê até
-1.000 perfis (Rede) ou 12–14 páginas de resultado (Mercado) e avisa
+500 perfis (Rede) ou 12–14 páginas de resultado (Mercado) e avisa
 claramente quando o resultado é parcial — nesse teto ou quando a lista
 para de carregar antes de cobrir o total que a página mostra. Os resultados aparecem conforme a
 leitura avança, com contadores ao vivo, e o botão Parar mantém o que
 já apareceu como resultado parcial — rede grande não é espera cega.
+
+Uso responsável, imposto pela extensão para proteger sua conta:
+depois de uma varredura grande (300+ perfis) ou de um Mercado
+completo, ela espera 15 minutos antes da próxima; se o LinkedIn
+sinalizar limite ou mostrar verificação/captcha, ela para na hora
+e espera 24 horas. Varra de vez em quando, sem emendar varreduras,
+e use o Mercado com moderação.
 
 O que ela nunca faz: enviar mensagens, convites de conexão ou qualquer
 ação em seu nome. Você decide quem abordar; ela só organiza a lista.

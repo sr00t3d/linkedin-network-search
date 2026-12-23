@@ -76,6 +76,11 @@
     scanAbortController: null,
     ownerIdentifier: "",
     ownerSource: "",
+    cooldownRecord: null,
+    cooldownTimer: null,
+    limitSignal: false,
+    verificationDetected: false,
+    scanRan: false,
     ownerMeResolver: null,
     scanMeta: {
       knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null,
@@ -103,7 +108,10 @@
   const UI_PREFS_STORAGE_KEY = "lns_ui_prefs_v1";
   const DIAGNOSTIC_STORAGE_KEY = "lns_diagnostic_v1";
   const PENDING_REOPEN_STORAGE_KEY = "lns_pending_reopen_v1";
-  const MAX_NETWORK_PROFILES = 1000;
+  const COOLDOWN_STORAGE_KEY = "lns_cooldown_v1";
+  // Teto de segurança por varredura (endurecimento anti-ban de
+  // 22/12/2026): 500 perfis, com parcial honesto ao parar nele.
+  const MAX_NETWORK_PROFILES = 500;
   const DIRECT_LOOKUP_COMPLEMENT_THRESHOLD = 200;
   const CONTACT_STATUS_ORDER = ["novo", "contatado", "followup", "qualificado"];
   const PROJECT_LINKS = {
@@ -331,6 +339,10 @@
         ownerVoyagerMeBodyCapHit: state.scanMeta.ownerVoyagerMeBodyCapHit,
         ownerVoyagerMeConflict: state.scanMeta.ownerVoyagerMeConflict,
         ownerConflict: state.scanMeta.ownerConflict,
+        cooldownActive: currentCooldownState().active,
+        cooldownReason: currentCooldownState().reason,
+        cooldownRemainingMinutes: Math.ceil(currentCooldownState().remainingMs / 60000),
+        verificationDetected: state.verificationDetected,
         lastError: state.lastError,
         at: new Date().toISOString(),
       })
@@ -354,6 +366,177 @@
         ? Shared.sanitizeDiagnosticText(record.lastError || "")
         : String(record.lastError || "").slice(0, 600);
     }
+  }
+
+  /**
+   * Cooldown anti-ban persistido: pausa obrigatória entre
+   * varreduras grandes (15 min) e pausa longa após sinal de
+   * limite/verificação (24 h). Vive no storage local, então
+   * fechar o painel, navegar ou trocar de modo não contorna.
+   * Reduz risco de restrição da conta; não zera.
+   */
+  function currentCooldownState() {
+    if (Shared?.cooldownState) {
+      return Shared.cooldownState(state.cooldownRecord, Date.now());
+    }
+    const until = Number(state.cooldownRecord?.until) || 0;
+    return until > Date.now()
+      ? { active: true, remainingMs: until - Date.now(), until, reason: state.cooldownRecord.reason || "" }
+      : { active: false, remainingMs: 0, until: 0, reason: "" };
+  }
+
+  function cooldownRemainingLabel(remainingMs) {
+    return Shared?.formatCooldownRemaining
+      ? Shared.formatCooldownRemaining(remainingMs, isEnglishUi() ? "en" : "pt")
+      : `${Math.max(1, Math.ceil(remainingMs / 60000))} min`;
+  }
+
+  function cooldownStatusMessage(cooldown) {
+    const remaining = cooldownRemainingLabel(cooldown.remainingMs);
+    if (cooldown.reason === "limit-signal" || cooldown.reason === "verification") {
+      return t(
+        `Pausa de segurança ativa: o LinkedIn sinalizou limite/verificação, então não varro de novo hoje. Faltam ${remaining}. Repetir depois de aviso é o que coloca a conta em risco.`,
+        `Safety pause active: LinkedIn signaled a limit/verification, so I will not scan again today. ${remaining} to go. Repeating after a warning is what puts the account at risk.`
+      );
+    }
+    return t(
+      `Pausa entre varreduras: a última leu muita gente, então espero ${remaining} antes da próxima para proteger sua conta. O que já foi lido continua na lista.`,
+      `Pause between scans: the last one read a lot of people, so I wait ${remaining} before the next to protect your account. What was already read stays in the list.`
+    );
+  }
+
+  async function loadCooldown() {
+    const storage = getStorageApi();
+    if (!storage) {
+      return currentCooldownState();
+    }
+    const payload = await new Promise((resolve) => {
+      storage.get([COOLDOWN_STORAGE_KEY], (result) => resolve(result || {}));
+    });
+    const record = payload?.[COOLDOWN_STORAGE_KEY];
+    state.cooldownRecord = record && typeof record === "object" ? record : null;
+    syncCooldownUi();
+    return currentCooldownState();
+  }
+
+  async function saveCooldownRecord(record) {
+    state.cooldownRecord = record;
+    const storage = getStorageApi();
+    if (storage) {
+      await new Promise((resolve) => {
+        storage.set({ [COOLDOWN_STORAGE_KEY]: record }, () => resolve());
+      });
+    }
+    syncCooldownUi();
+  }
+
+  function syncCooldownUi() {
+    const cooldown = currentCooldownState();
+    if (state.cooldownTimer) {
+      window.clearTimeout(state.cooldownTimer);
+      state.cooldownTimer = null;
+    }
+    if (cooldown.active) {
+      state.cooldownTimer = window.setTimeout(() => {
+        state.cooldownTimer = null;
+        syncCooldownUi();
+        syncPageContextUi();
+        if (!state.loading) {
+          updateStatus(t(
+            "Pausa encerrada. Pode varrer de novo — com moderação, sem emendar varreduras.",
+            "Pause over. You can scan again — in moderation, without chaining scans."
+          ));
+        }
+      }, Math.min(cooldown.remainingMs + 500, 2147483000));
+    }
+    if (refs.searchButton) {
+      refs.searchButton.disabled = state.loading
+        || getCurrentPageKind() === "other"
+        || cooldown.active;
+      refs.searchButton.title = cooldown.active ? cooldownStatusMessage(cooldown) : "";
+    }
+  }
+
+  /**
+   * Aplica a pausa ao fim da varredura que acabou de rodar:
+   * volume/Mercado completo = 15 min; limite/verificação = 24 h;
+   * varredura pequena ou parada cedo não trava.
+   */
+  async function applyCooldownAfterScan() {
+    if (!state.scanRan || !Shared?.cooldownAfterScan) {
+      return;
+    }
+    const marketCompleted = state.sourceMode === "market"
+      && !state.stopRequested
+      && ["pages-exhausted", "page-cap"].includes(state.scanMeta.endReason);
+    const decision = Shared.cooldownAfterScan({
+      scanned: state.scanned,
+      marketCompleted,
+      limitSignal: state.limitSignal,
+      verificationDetected: state.verificationDetected,
+    });
+    if (decision.cooldownMs <= 0) {
+      return;
+    }
+    const record = Shared.buildCooldownRecord(decision, Date.now());
+    if (!record) {
+      return;
+    }
+    // Nunca encurta uma pausa longa já ativa.
+    const current = currentCooldownState();
+    if (current.active && current.until >= record.until) {
+      return;
+    }
+    await saveCooldownRecord(record);
+  }
+
+  /**
+   * Verificação/captcha/limite na própria página: para na hora,
+   * preserva o parcial e marca a pausa longa. O texto do painel
+   * fica de fora (o onboarding cita captcha e não pode disparar).
+   * Nunca tenta contornar a verificação.
+   */
+  function checkVerificationChallenge(extraText = "") {
+    if (state.verificationDetected) {
+      return true;
+    }
+    if (!Shared?.detectVerificationChallenge) {
+      return false;
+    }
+    let pageText = normalizeText(extraText || "");
+    if (!pageText) {
+      try {
+        const clone = document.body?.cloneNode(true);
+        clone?.querySelector("#lns-overlay")?.remove();
+        // Script/style fora: frase em bundle não é desafio na tela.
+        clone?.querySelectorAll("script, style, noscript").forEach((node) => node.remove());
+        pageText = String(clone?.textContent || "").slice(0, 200000);
+      } catch (_) {
+        pageText = "";
+      }
+    }
+    const found = Shared.detectVerificationChallenge(pageText);
+    if (!found.detected) {
+      return false;
+    }
+    state.verificationDetected = true;
+    state.scanMeta.endReason = "verification";
+    state.truncationNotice = t(
+      "O LinkedIn mostrou uma verificação/limite, então parei aqui para proteger sua conta e não vou varrer de novo hoje. O que já foi lido ficou nesta lista; resolva a verificação na página se ela pedir, sem repetir a varredura.",
+      "LinkedIn showed a verification/limit, so I stopped here to protect your account and will not scan again today. What was already read stays in this list; complete the verification on the page if it asks, without repeating the scan."
+    );
+    updateNotice();
+    if (state.loading && !state.stopRequested) {
+      state.stopRequested = true;
+      try {
+        state.scanAbortController?.abort();
+      } catch (_) {
+        // Consulta em voo termina sozinha; os loops checam a flag.
+      }
+      syncScanControls();
+    }
+    persistDiagnostic().catch(() => {});
+    return true;
   }
 
   function isOwnerKeyOrRow(candidate) {
@@ -423,8 +606,11 @@
             fetchFn: (...args) => fetch(...args),
             beforeRequest: throttleRequest,
             isBlocked: () => state.voyagerBlocked,
-            onBlocked: () => {
+            onBlocked: (status) => {
               state.voyagerBlocked = true;
+              if (status === 429 || status === 403) {
+                state.limitSignal = true;
+              }
             },
             csrfToken: () => getCsrfToken(),
           });
@@ -880,6 +1066,9 @@
       refs.searchButton.textContent = state.loading
         ? getUiLabels().searchBusy
         : getUiLabels().searchIdle;
+      refs.searchButton.disabled = state.loading
+        || getCurrentPageKind() === "other"
+        || currentCooldownState().active;
     }
   }
 
@@ -958,7 +1147,7 @@
     const pageKind = getCurrentPageKind();
     if (refs.searchButton) {
       const blockedByPage = pageKind === "other";
-      refs.searchButton.disabled = state.loading || blockedByPage;
+      refs.searchButton.disabled = state.loading || blockedByPage || currentCooldownState().active;
     }
 
     if (refs.goNetworkButton) {
@@ -1965,6 +2154,9 @@
       : { stopDirectLookupForSession: [401, 403, 429].includes(response.status) };
     if (decision.stopDirectLookupForSession) {
       state.voyagerBlocked = true;
+      if (response.status === 429 || response.status === 403) {
+        state.limitSignal = true;
+      }
     }
     return { ok: false, status: response.status };
   }
@@ -2374,7 +2566,7 @@
     }
 
     for (let page = 1; page <= maxPages; page += 1) {
-      if (state.stopRequested) {
+      if (state.stopRequested || checkVerificationChallenge()) {
         break;
       }
       let payload = null;
@@ -2390,6 +2582,7 @@
         // Sinal de limite/bloqueio da plataforma: para a varredura
         // sem repetir a consulta e preserva o parcial já lido.
         if (error?.httpStatus === 429 || error?.httpStatus === 403) {
+          state.limitSignal = true;
           state.truncationNotice = t(
             "O LinkedIn pediu uma pausa, então parei a busca aqui para proteger sua conta. O que já foi lido ficou salvo nesta lista; tente de novo mais tarde.",
             "LinkedIn asked for a pause, so I stopped the search here to protect your account. What was already read stays in this list; try again later."
@@ -2399,6 +2592,11 @@
         break;
       }
 
+      const challengeClone = payload.doc?.body?.cloneNode(true);
+      challengeClone?.querySelectorAll("script, style, noscript").forEach((node) => node.remove());
+      if (checkVerificationChallenge(String(challengeClone?.textContent || "").slice(0, 200000))) {
+        break;
+      }
       const seenPage = new Set();
       const rowsFromPage = collectProfilesFromRoot(payload.doc, {
         excludeOverlay: false,
@@ -2484,7 +2682,19 @@
       return;
     }
 
+    // Cooldown anti-ban: relê do storage a cada tentativa, então
+    // fechar painel, navegar ou trocar de modo não contorna.
+    const cooldown = await loadCooldown();
+    if (cooldown.active) {
+      updateStatus(cooldownStatusMessage(cooldown), { announce: true });
+      syncCooldownUi();
+      return;
+    }
+
     state.loading = true;
+    state.scanRan = true;
+    state.limitSignal = false;
+    state.verificationDetected = false;
     state.stopRequested = false;
     state.arrivalSeq = 0;
     state.renderedRowKeys = new Set();
@@ -2550,9 +2760,13 @@
         + t("Resultados aparecem conforme leio; você pode parar quando quiser.", "Results appear as I read; you can stop whenever you like."),
         { announce: true }
       );
+      // Verificação já na tela: nem começa a coletar.
+      checkVerificationChallenge();
       // Dono resolvido antes de qualquer coleta (inclusive a
       // colheita embutida): ele não é lead em nenhum dos modos.
-      await resolveOwnerIdentifierForScan();
+      if (!state.stopRequested) {
+        await resolveOwnerIdentifierForScan();
+      }
       persistDiagnostic().catch(() => {});
       if (!state.stopRequested) {
         if (mode === "network") {
@@ -2590,7 +2804,14 @@
       }
 
       const noticeSuffix = state.truncationNotice ? ` ${state.truncationNotice}` : "";
-      if (outcome.stopped) {
+      if (state.verificationDetected) {
+        updateStatus(
+          `${t("Parcial", "Partial")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}). `
+          + `${matchesLabel(state.matches.length)} ${t("em", "in")} ${profilesLabel(state.scanned)}. `
+          + t("Parei porque o LinkedIn mostrou verificação/limite; resultado parcial, já pode usar. Não varro de novo hoje.", "I stopped because LinkedIn showed a verification/limit; partial result, ready to use. I will not scan again today."),
+          { announce: true }
+        );
+      } else if (outcome.stopped) {
         updateStatus(
           `${t("Parado por você", "Stopped by you")}: ${profilesReadLabel(state.scanned)}, ${matchesLabel(state.matches.length)} — `
           + t("resultado parcial, já pode usar, organizar e exportar.", "partial result, ready to use, organize, and export."),
@@ -2659,6 +2880,8 @@
       updateProgress(1, 1, t("Não concluído", "Not finished"));
       updateNotice();
     } finally {
+      await applyCooldownAfterScan().catch(() => {});
+      state.scanRan = false;
       state.loading = false;
       state.scanAbortController = null;
       if (state.liveCounterTimer) {
@@ -2684,8 +2907,9 @@
         ? Math.round((state.sessionStats.totalMatches / state.sessionStats.totalScanned) * 100)
         : 0;
       if (refs.searchButton) {
-        refs.searchButton.disabled = false;
+        refs.searchButton.disabled = currentCooldownState().active;
       }
+      syncCooldownUi();
       if (refs.highlightButton) {
         refs.highlightButton.disabled = true;
       }
@@ -3543,7 +3767,7 @@
    * página durante a leitura e restaura a posição ao final.
    */
   async function runDomScanner(source = "Rede") {
-    // 1.000 perfis podem pedir mais de 80 passes; o teto de perfis
+    // 500 perfis podem pedir mais de 80 passes; o teto de perfis
     // e a regra de passes vazios continuam mandando no fim.
     const maxScrollPasses = 160;
     const maxNoGrowthPasses = 6;
@@ -3640,7 +3864,7 @@
       }
 
       for (let i = 0; i < maxScrollPasses; i += 1) {
-        if (state.stopRequested) {
+        if (state.stopRequested || checkVerificationChallenge()) {
           break;
         }
         passesDone = i + 1;
@@ -3694,7 +3918,9 @@
         await waitForNewCards(knownIdentifiers, noGrowth);
       }
       if (!endReason) {
-        endReason = state.stopRequested
+        endReason = state.verificationDetected
+          ? "verification"
+          : state.stopRequested
           ? "stopped"
           : passesDone >= maxScrollPasses
             ? "scroll-cap"
@@ -3967,6 +4193,8 @@
       `corpo /in/me: ${state.scanMeta.ownerMeBodyRead ? `${state.scanMeta.ownerMeBodyBytes} bytes lidos, teto atingido ${state.scanMeta.ownerMeBodyCapHit ? "sim" : "nao"}, canonical ${state.scanMeta.ownerMeHasCanonical ? "sim" : "nao"}, og ${state.scanMeta.ownerMeHasOg ? "sim" : "nao"}, viewer ${state.scanMeta.ownerMeHasViewer ? "sim" : "nao"}, conflito ${state.scanMeta.ownerMeConflict ? "sim" : "nao"}` : "nao lido"}`,
       `consulta voyager/api/me: ${state.scanMeta.ownerVoyagerMeAttempted ? `tentada (HTTP ${state.scanMeta.ownerVoyagerMeStatus || "sem resposta"}, publicIdentifier presente ${state.scanMeta.ownerVoyagerMeHasPublicIdentifier ? "sim" : "nao"}, json legivel ${state.scanMeta.ownerVoyagerMeJsonOk || "nao avaliado"}, corpo ${state.scanMeta.ownerVoyagerMeBodyBytes} bytes, teto atingido ${state.scanMeta.ownerVoyagerMeBodyCapHit ? "sim" : "nao"}, conflito ${state.scanMeta.ownerVoyagerMeConflict ? "sim" : "nao"})` : `nao tentada${state.scanMeta.ownerVoyagerMeSkipReason ? ` (${state.scanMeta.ownerVoyagerMeSkipReason})` : ""}`}`,
       `dono conflito: ${state.scanMeta.ownerConflict ? "sim" : "nao"}`,
+      `cooldown: ${currentCooldownState().active ? `ativo (motivo: ${currentCooldownState().reason}, restam ${cooldownRemainingLabel(currentCooldownState().remainingMs)})` : "inativo"}`,
+      `verificacao detectada: ${state.verificationDetected ? "sim" : "nao"}`,
       `ultimo erro: ${(Shared ? Shared.sanitizeDiagnosticText(state.lastError) : state.lastError) || "(nenhum)"}`,
       `aviso: ${state.truncationNotice || "(nenhum)"}`,
       `navegador: ${navigator.userAgent}`,
@@ -4050,7 +4278,7 @@
           <div id="lns-onboarding" class="lns-banner" hidden>
             <div class="lns-banner-text">
               <strong>${t("Como usar", "How to use")}</strong>
-              <span>${t("1) Escolha Rede (suas conexões) ou Mercado (busca de pessoas). 2) Digite o nicho, ex.: devops, sre -junior. 3) Clique em Buscar: os resultados aparecem conforme leio, e você pode parar quando quiser e ficar com o que já apareceu. Organize com status, nota e exportação. Tudo fica só no seu navegador.", "1) Pick Network (your connections) or Market (people search). 2) Type the niche, e.g., devops, sre -junior. 3) Click Search: results appear as I read, and you can stop whenever you like and keep what already showed up. Organize with status, notes, and export. Everything stays in your browser.")}</span>
+              <span>${t("1) Escolha Rede (suas conexões) ou Mercado (busca de pessoas). 2) Digite o nicho, ex.: devops, sre -junior. 3) Clique em Buscar: os resultados aparecem conforme leio, e você pode parar quando quiser e ficar com o que já apareceu. Organize com status, nota e exportação. Tudo fica só no seu navegador. Uso responsável: varra de vez em quando, sem emendar varreduras; se o LinkedIn mostrar aviso, captcha ou limite, pare e não repita no mesmo dia. Mercado com moderação. Depois de varredura grande, a extensão espera 15 min antes da próxima.", "1) Pick Network (your connections) or Market (people search). 2) Type the niche, e.g., devops, sre -junior. 3) Click Search: results appear as I read, and you can stop whenever you like and keep what already showed up. Organize with status, notes, and export. Everything stays in your browser. Responsible use: scan now and then, without chaining scans; if LinkedIn shows a warning, captcha, or limit, stop and do not repeat that day. Use Market in moderation. After a large scan, the extension waits 15 min before the next one.")}</span>
             </div>
             <button id="lns-onboarding-dismiss" class="lns-btn" type="button">${t("Entendi", "Got it")}</button>
           </div>
@@ -4471,6 +4699,7 @@
       }),
       loadUiPrefs().catch(() => {}),
       loadPersistedDiagnostic().catch(() => {}),
+      loadCooldown().catch(() => {}),
     ]).finally(() => {
         const effectiveLang = isEnglishUi() ? "en" : "pt";
         if (effectiveLang !== overlayLangAtCreate) {
@@ -4487,6 +4716,10 @@
           refs.areaInput.value = state.targetArea;
         }
         syncPageContextUi();
+        syncCooldownUi();
+        if (currentCooldownState().active && !state.loading) {
+          updateStatus(cooldownStatusMessage(currentCooldownState()));
+        }
         updateSummary();
         updateOnboarding();
         updateNotice();

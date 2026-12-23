@@ -7,7 +7,7 @@ Relançamento profissional: mesma ideia, acabamento de produto.
 ### Leitura que não depende de contrato interno
 
 - A varredura da Rede agora lê primeiro os perfis da própria página,
-  rolando com calma (teto de 1.000 perfis, parada quando não surgem
+  rolando com calma (teto de 500 perfis, parada quando não surgem
   perfis novos, aviso honesto se parar no teto). A consulta direta
   interna virou complemento opcional, só quando a página rende pouco:
   se o LinkedIn mudar o contrato dela, a varredura conclui com a
@@ -26,7 +26,7 @@ Relançamento profissional: mesma ideia, acabamento de produto.
   chegar na página, sem esperar o carregamento completo dela.
 - Completude honesta: a varredura lê o total que a própria página
   exibe (ex.: seguidores/conexões) e, se a lista parar de carregar
-  antes de cobrir esse total (ou o teto de 1.000), o resultado se
+  antes de cobrir esse total (ou o teto de 500), o resultado se
   declara parcial com os números — incompleto nunca se apresenta
   como completo. Antes de encerrar, ela espera mais, tenta o outro
   contêiner de rolagem e relê o fim da lista, sempre em ritmo
@@ -68,9 +68,20 @@ Relançamento profissional: mesma ideia, acabamento de produto.
   (antes era rajada sem pausa) e teto de 20 consultas por minuto
   valendo para Rede, Mercado e enriquecimento de nomes.
 - Aviso visível e honesto quando a varredura para no teto
-  (1.000 conexões na Rede, 12–14 páginas no Mercado): você sabe
+  (500 perfis na Rede, 12–14 páginas no Mercado): você sabe
   que parte ficou de fora, em vez de receber resultado parcial calado.
 - Descrição da loja alinhada ao comportamento real da extensão.
+- Endurecimento anti-ban: teto por varredura de 500 perfis (antes
+  1.000) e pausa obrigatória entre varreduras — 15 minutos depois
+  de varredura grande (300+ perfis) ou Mercado completo, guardada
+  no navegador para trocar de modo não contornar. Se o LinkedIn
+  sinalizar limite (429/403) ou mostrar verificação/captcha, a
+  varredura para na hora, mantém o parcial e a pausa vira 24
+  horas: repetir depois de aviso é o que coloca a conta em risco.
+  O guia de primeiro uso e as fichas pedem uso ocasional, sem
+  emendar varreduras e com Mercado moderado. Isso reduz o risco
+  para sua conta; não promete que leitura automatizada seja
+  oficialmente permitida.
 
 ### Uso no dia a dia
 

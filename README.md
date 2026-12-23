@@ -7,7 +7,7 @@ connections (or people search), scores each headline against your niche,
 and gives you an organized list you can actually work: status, notes,
 a "today" queue, and CSV/JSON export.
 
-**Free, unlimited, no password, 100% local, open source.**
+**Free, no subscription, no password, 100% local, open source.**
 Nothing leaves your browser. No account, no server, no tracking.
 
 [Install from the Chrome Web Store](https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml) ·
@@ -45,10 +45,17 @@ Honest limits, on purpose:
   identify you, it makes one more identity request to your own session.
   Both count in the same cap, the answers never leave your browser, and
   your profile address is kept only in memory while the panel is open.
-- A scan reads up to 1,000 profiles (Network) or 12–14 result pages
+- A scan reads up to 500 profiles (Network) or 12–14 result pages
   (Market) and says so clearly when the result is partial — at the
   cap, or when the list stops loading before covering the total the
   page itself shows. Incomplete never presents itself as complete.
+- Responsible use, enforced by the extension: after a large scan
+  (300+ profiles) or a full Market scan it waits 15 minutes before
+  the next one; if LinkedIn signals a limit or shows a
+  verification/captcha, it stops at once and waits 24 hours. Scan
+  now and then, without chaining scans, and use Market in
+  moderation. This lowers the risk to your account; it does not
+  make automated reading officially permitted.
 - Statuses and notes live in your browser's local storage. Export the
   backup file if you switch computers.
 - Not affiliated with LinkedIn or Microsoft.

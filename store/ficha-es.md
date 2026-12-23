@@ -6,7 +6,7 @@ LinkedIn Networking Search — selección
 
 ## Resumen (máx. 132 caracteres)
 
-Encuentra conexiones por su cargo y organízalas con estado y notas. Gratis, sin límite, sin contraseña y 100% local.
+Encuentra conexiones por su cargo y organízalas con estado y notas. Gratis, sin suscripción, sin contraseña y 100% local.
 
 ## Descripción larga
 
@@ -30,7 +30,7 @@ Lo que obtienes:
   con quién merece atención.
 - **Exportación** en CSV y JSON, copia de enlaces de perfil y respaldo
   de estados y notas en un archivo para restaurar en otra computadora.
-- **Gratis, sin límite, sin contraseña y sin cuenta**: nada que suscribir,
+- **Gratis, sin suscripción, sin contraseña y sin cuenta**: nada que suscribir,
   ningún perfil que crear.
 - **100% local**: la puntuación, los estados y las notas quedan en tu
   navegador. Ningún dato se envía a ningún servidor: no hay servidor.
@@ -47,13 +47,20 @@ para no sobrecargar tu cuenta. Una vez por sesión del panel, la
 extensión pregunta a LinkedIn quién eres (la misma dirección `/in/me`
 del navegador), para que no aparezcas como tu propio contacto; si eso
 no te identifica, hace una consulta de identidad más a tu propia
-sesión. Las dos cuentan en el mismo tope y nada sale de tu navegador. Un escaneo lee hasta 1.000 perfiles (Red) o 12–14 páginas de
+sesión. Las dos cuentan en el mismo tope y nada sale de tu navegador. Un escaneo lee hasta 500 perfiles (Red) o 12–14 páginas de
 resultados (Mercado) y avisa claramente cuando el resultado es parcial:
 en ese tope o cuando la lista deja de cargar antes de cubrir el total
 que muestra la página.
 Los resultados aparecen a medida que avanza la lectura, con contadores
 en vivo, y el botón Detener conserva lo que ya apareció como resultado
 parcial: una red grande nunca es una espera a ciegas.
+
+Uso responsable, impuesto por la extensión para proteger tu cuenta:
+después de un escaneo grande (300+ perfiles) o un Mercado completo,
+espera 15 minutos antes del siguiente; si LinkedIn señala un límite
+o muestra verificación/captcha, se detiene al instante y espera
+24 horas. Escanea de vez en cuando, sin encadenar escaneos, y usa
+el Mercado con moderación.
 
 Lo que nunca hace: enviar mensajes, invitaciones de conexión ni nada en
 tu nombre. Tú decides a quién contactar; ella solo organiza la lista.
