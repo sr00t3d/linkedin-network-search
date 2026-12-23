@@ -253,12 +253,15 @@
     return Math.max(0, oldestBlocking + windowSize - now);
   }
 
-  function buildContactBackup(contactMeta, exportedAtIso) {
+  function buildContactBackup(contactMeta, exportedAtIso, savedSearches) {
+    // Versão 2: tags, lembrete, nome/URL/data de conexão e buscas
+    // salvas. A importação aceita v1 (0.2.0) e v2.
     return {
       type: "lns-contact-backup",
-      version: 1,
+      version: 2,
       exportedAt: exportedAtIso || new Date().toISOString(),
-      contactMeta: contactMeta && typeof contactMeta === "object" ? contactMeta : {},
+      contactMeta: migrateContactMeta(contactMeta),
+      savedSearches: validateSavedSearches(savedSearches),
     };
   }
 
@@ -269,13 +272,13 @@
    */
   function validateContactBackup(data) {
     if (!data || typeof data !== "object" || Array.isArray(data)) {
-      return { ok: false, error: "not-an-object", contactMeta: {}, count: 0 };
+      return { ok: false, error: "not-an-object", contactMeta: {}, count: 0, savedSearches: [] };
     }
     const rawMeta = data.contactMeta && typeof data.contactMeta === "object"
       ? data.contactMeta
       : data;
     if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) {
-      return { ok: false, error: "missing-contact-meta", contactMeta: {}, count: 0 };
+      return { ok: false, error: "missing-contact-meta", contactMeta: {}, count: 0, savedSearches: [] };
     }
 
     const contactMeta = {};
@@ -291,19 +294,19 @@
       if (!rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) {
         continue;
       }
-      const status = CONTACT_STATUS_ORDER.includes(rawValue.status) ? rawValue.status : "novo";
-      const note = normalizeText(rawValue.note || "").slice(0, 500);
-      if (status === "novo" && !note) {
+      const meta = normalizeContactMeta(rawValue);
+      if (!isMeaningfulContactMeta(meta)) {
         continue;
       }
-      contactMeta[key] = { status, note };
+      contactMeta[key] = meta;
       count += 1;
     }
 
-    if (count === 0) {
-      return { ok: false, error: "empty", contactMeta: {}, count: 0 };
+    const savedSearches = validateSavedSearches(data.savedSearches);
+    if (count === 0 && savedSearches.length === 0) {
+      return { ok: false, error: "empty", contactMeta: {}, count: 0, savedSearches: [] };
     }
-    return { ok: true, error: "", contactMeta, count };
+    return { ok: true, error: "", contactMeta, count, savedSearches };
   }
 
   /**
@@ -1997,6 +2000,374 @@
     return { before, after, floorAvgMs };
   }
 
+
+  // ===== 0.3.0: organização local (tags, lembrete, buscas salvas,
+  // lote, importação oficial, snapshot) — tudo puro e local. =====
+
+  const TAG_COLORS = ["#0a66c2", "#057642", "#b24020", "#7b3fe4", "#c37d16", "#0f7b8a", "#a61c5c", "#4d5b6a"];
+  const MAX_TAGS_PER_CONTACT = 8;
+  const MAX_SAVED_SEARCHES = 24;
+
+  /** Tags livres: aceita texto "a, b" ou lista; dedup sem caixa. */
+  function normalizeTags(input) {
+    const parts = Array.isArray(input)
+      ? input
+      : String(input ?? "").split(/[,;]/);
+    const seen = new Set();
+    const tags = [];
+    for (const part of parts) {
+      const tag = normalizeText(part).replace(/^#+/, "").replace(/\s+/g, " ").slice(0, 24).trim();
+      const key = normalizeForMatch(tag);
+      if (!tag || !key || seen.has(key)) continue;
+      seen.add(key);
+      tags.push(tag);
+      if (tags.length >= MAX_TAGS_PER_CONTACT) break;
+    }
+    return tags;
+  }
+
+  /** Cor estável por tag (mesma tag, mesma cor em qualquer tela). */
+  function tagColor(tag) {
+    const key = normalizeForMatch(tag);
+    let hash = 0;
+    for (let i = 0; i < key.length; i += 1) {
+      hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0;
+    }
+    return TAG_COLORS[Math.abs(hash) % TAG_COLORS.length];
+  }
+
+  /** Data de lembrete válida no formato ISO curto, ou "". */
+  function normalizeReminderDate(value) {
+    const text = normalizeText(value);
+    const match = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return "";
+    const [, y, m, d] = match;
+    const date = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
+    if (date.getUTCFullYear() !== Number(y) || date.getUTCMonth() !== Number(m) - 1 || date.getUTCDate() !== Number(d)) {
+      return "";
+    }
+    return text;
+  }
+
+  function reminderState(reminder, todayIso) {
+    const date = normalizeReminderDate(reminder);
+    const today = normalizeReminderDate(todayIso);
+    if (!date || !today) return { kind: "none", days: 0 };
+    const diff = Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
+    if (diff < 0) return { kind: "overdue", days: diff };
+    if (diff === 0) return { kind: "today", days: 0 };
+    return { kind: "future", days: diff };
+  }
+
+  /**
+   * Meta de contato saneada (schema 0.3.0). Aceita o formato da
+   * 0.2.0 ({status, note}) sem perder nada: migração é aditiva.
+   */
+  function normalizeContactMeta(raw) {
+    const value = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    const profileUrl = normalizeText(value.profileUrl || "").slice(0, 300);
+    return {
+      status: CONTACT_STATUS_ORDER.includes(value.status) ? value.status : "novo",
+      note: normalizeText(value.note || "").slice(0, 500),
+      tags: normalizeTags(value.tags),
+      reminder: normalizeReminderDate(value.reminder),
+      name: normalizeText(value.name || "").slice(0, 120),
+      profileUrl: isSafeLinkedInUrl(profileUrl) ? profileUrl : "",
+      connectedOn: normalizeReminderDate(value.connectedOn),
+    };
+  }
+
+  function isMeaningfulContactMeta(meta) {
+    return Boolean(meta && (
+      meta.status !== "novo" || meta.note || meta.tags.length
+      || meta.reminder || meta.name || meta.profileUrl || meta.connectedOn
+    ));
+  }
+
+  /** Migra o mapa inteiro da 0.2.0 preservando status/notas. */
+  function migrateContactMeta(rawMap) {
+    const out = {};
+    if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) return out;
+    let count = 0;
+    for (const [rawKey, rawValue] of Object.entries(rawMap)) {
+      if (count >= 20000) break;
+      const key = normalizeIdentifier(rawKey);
+      if (!key || key.length > 200 || key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      const meta = normalizeContactMeta(rawValue);
+      if (!isMeaningfulContactMeta(meta)) continue;
+      out[key] = meta;
+      count += 1;
+    }
+    return out;
+  }
+
+  function allTags(contactMeta) {
+    const byKey = new Map();
+    for (const meta of Object.values(migrateContactMeta(contactMeta))) {
+      for (const tag of meta.tags) {
+        const key = normalizeForMatch(tag);
+        if (!byKey.has(key)) byKey.set(key, tag);
+      }
+    }
+    return [...byKey.values()].sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }));
+  }
+
+  function metaHasTag(meta, tag) {
+    const wanted = normalizeForMatch(tag);
+    if (!wanted) return true;
+    return normalizeTags(meta?.tags).some((item) => normalizeForMatch(item) === wanted);
+  }
+
+  // --- Buscas salvas (nicho + modo; reexecução sempre manual) ---
+  function validateSavedSearches(input) {
+    const list = Array.isArray(input) ? input : [];
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const name = normalizeText(item.name || "").slice(0, 48);
+      const query = normalizeText(item.query || "").slice(0, 200);
+      const mode = item.mode === "market" ? "market" : "network";
+      if (!name || !query) continue;
+      const key = normalizeForMatch(name);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ name, query, mode });
+      if (out.length >= MAX_SAVED_SEARCHES) break;
+    }
+    return out;
+  }
+
+  function upsertSavedSearch(list, entry) {
+    const clean = validateSavedSearches([entry])[0];
+    const current = validateSavedSearches(list);
+    if (!clean) return current;
+    const key = normalizeForMatch(clean.name);
+    return validateSavedSearches([clean, ...current.filter((item) => normalizeForMatch(item.name) !== key)]);
+  }
+
+  function removeSavedSearch(list, name) {
+    const key = normalizeForMatch(name);
+    return validateSavedSearches(list).filter((item) => normalizeForMatch(item.name) !== key);
+  }
+
+  // --- Ações em lote locais (status/tag em vários contatos) ---
+  function applyBulkToMeta(contactMeta, keys, patch) {
+    const out = migrateContactMeta(contactMeta);
+    const wanted = [...new Set((Array.isArray(keys) ? keys : []).map(normalizeIdentifier).filter(Boolean))];
+    const status = CONTACT_STATUS_ORDER.includes(patch?.status) ? patch.status : "";
+    const addTags = normalizeTags(patch?.addTags);
+    let changed = 0;
+    for (const key of wanted) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      const before = normalizeContactMeta(out[key]);
+      const after = { ...before };
+      if (status) after.status = status;
+      if (addTags.length) after.tags = normalizeTags([...before.tags, ...addTags]);
+      if (JSON.stringify(before) !== JSON.stringify(after)) {
+        out[key] = after;
+        changed += 1;
+      }
+    }
+    return { contactMeta: out, changed };
+  }
+
+  // --- Fila "Ação hoje" com vencimento (vencidos primeiro) ---
+  function buildActionQueueItems(entries, todayIso, limit) {
+    const items = [];
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      const meta = normalizeContactMeta(entry);
+      const reminder = reminderState(meta.reminder, todayIso);
+      let reason = "";
+      let rank = 99;
+      if (reminder.kind === "overdue") { reason = "reminder-overdue"; rank = 0; }
+      else if (reminder.kind === "today") { reason = "reminder-today"; rank = 1; }
+      else if (meta.status === "followup") { reason = "followup"; rank = 2; }
+      else if (meta.status === "contatado" && !meta.note) { reason = "next-step"; rank = 3; }
+      else if (meta.status === "novo" && Number(entry?.affinity || 0) >= 90) { reason = "first-outreach"; rank = 4; }
+      if (!reason) continue;
+      items.push({
+        key: normalizeIdentifier(entry.key || ""),
+        name: normalizeText(entry.name || meta.name || ""),
+        profileUrl: normalizeText(entry.profileUrl || meta.profileUrl || ""),
+        reason,
+        rank,
+        reminder: meta.reminder,
+        reminderDays: reminder.days,
+        note: meta.note,
+      });
+    }
+    items.sort((a, b) => a.rank - b.rank
+      || a.reminderDays - b.reminderDays
+      || a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" }));
+    return items.slice(0, Math.max(1, Number(limit) || 12));
+  }
+
+  // --- Connections.csv oficial do LinkedIn ---
+  /** Parser CSV (aspas, vírgula dentro de campo, CRLF, BOM). */
+  function parseCsvRows(text) {
+    const input = String(text ?? "").replace(/^\uFEFF/, "");
+    const rows = [];
+    let row = [];
+    let field = "";
+    let inQuotes = false;
+    for (let i = 0; i < input.length; i += 1) {
+      const ch = input[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (input[i + 1] === '"') { field += '"'; i += 1; }
+          else inQuotes = false;
+        } else field += ch;
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ",") {
+        row.push(field); field = "";
+      } else if (ch === "\n" || ch === "\r") {
+        if (ch === "\r" && input[i + 1] === "\n") i += 1;
+        row.push(field); field = "";
+        if (row.some((cell) => normalizeText(cell))) rows.push(row);
+        row = [];
+      } else {
+        field += ch;
+      }
+    }
+    row.push(field);
+    if (row.some((cell) => normalizeText(cell))) rows.push(row);
+    return rows;
+  }
+
+  const CONNECTED_MONTHS = { jan: 1, feb: 2, fev: 2, mar: 3, apr: 4, abr: 4, may: 5, mai: 5, jun: 6, jul: 7, aug: 8, ago: 8, sep: 9, set: 9, oct: 10, out: 10, nov: 11, dec: 12, dez: 12 };
+
+  function normalizeConnectedOn(value) {
+    const text = normalizeText(value);
+    if (normalizeReminderDate(text)) return text;
+    let match = text.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (match) {
+      return normalizeReminderDate(`${match[3]}-${match[2].padStart(2, "0")}-${match[1].padStart(2, "0")}`);
+    }
+    match = text.match(/^(\d{1,2})\s+([A-Za-z]{3,})\.?\s+(\d{4})$/)
+      || text.match(/^([A-Za-z]{3,})\.?\s+(\d{1,2}),?\s+(\d{4})$/);
+    if (match) {
+      const firstIsDay = /^\d/.test(match[1]);
+      const day = firstIsDay ? match[1] : match[2];
+      const month = CONNECTED_MONTHS[normalizeForMatch(firstIsDay ? match[2] : match[1]).slice(0, 3)];
+      if (month) {
+        return normalizeReminderDate(`${match[3]}-${String(month).padStart(2, "0")}-${day.padStart(2, "0")}`);
+      }
+    }
+    return "";
+  }
+
+  /**
+   * Lê o Connections.csv que o próprio LinkedIn entrega nas
+   * configurações da conta. O arquivo tem um preâmbulo ("Notes:")
+   * antes do cabeçalho real; desde 20/12/2026 ele não traz mais
+   * e-mail/empresa/cargo — importamos só nome, URL e data, e a UI
+   * diz isso. Dedup por identificador do perfil.
+   */
+  function parseConnectionsCsv(text) {
+    const rows = parseCsvRows(text);
+    const headerIndex = rows.findIndex((row) => {
+      const cells = row.map((cell) => normalizeForMatch(cell));
+      return cells.some((cell) => cell === "url" || cell.includes("profile url"))
+        && cells.some((cell) => cell.includes("first name") || cell === "nome" || cell === "name");
+    });
+    if (headerIndex < 0) {
+      return { ok: false, error: "header-not-found", contacts: [], skipped: 0 };
+    }
+    const header = rows[headerIndex].map((cell) => normalizeForMatch(cell));
+    const col = (names) => header.findIndex((cell) => names.includes(cell));
+    const firstCol = col(["first name", "nome", "name"]);
+    const lastCol = col(["last name", "sobrenome"]);
+    const urlCol = header.findIndex((cell) => cell === "url" || cell.includes("profile url"));
+    const dateCol = col(["connected on", "data de conexao", "conectado em"]);
+    const byKey = new Map();
+    let skipped = 0;
+    for (const row of rows.slice(headerIndex + 1)) {
+      const rawUrl = normalizeText(row[urlCol] || "");
+      const idMatch = rawUrl.match(/\/in\/([^/?#]+)/i);
+      const key = idMatch ? normalizePublicIdentifier(decodeUriComponentSafe(idMatch[1])) : "";
+      if (!key) { skipped += 1; continue; }
+      const name = normalizeText(`${row[firstCol] || ""} ${lastCol >= 0 ? row[lastCol] || "" : ""}`).replace(/\s+/g, " ");
+      const contact = {
+        key,
+        name: name.slice(0, 120),
+        profileUrl: `https://www.linkedin.com/in/${key}`,
+        connectedOn: dateCol >= 0 ? normalizeConnectedOn(row[dateCol]) : "",
+      };
+      if (!byKey.has(key)) byKey.set(key, contact);
+    }
+    return { ok: byKey.size > 0, error: byKey.size > 0 ? "" : "empty", contacts: [...byKey.values()], skipped };
+  }
+
+  /** Funde importados no mini-CRM sem apagar organização existente. */
+  function mergeImportedContacts(contactMeta, imported) {
+    const out = migrateContactMeta(contactMeta);
+    let added = 0;
+    let updated = 0;
+    for (const contact of Array.isArray(imported) ? imported : []) {
+      const key = normalizeIdentifier(contact?.key || "");
+      if (!key || key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      const before = out[key] ? normalizeContactMeta(out[key]) : null;
+      const after = normalizeContactMeta({
+        ...(before || {}),
+        name: before?.name || contact.name,
+        profileUrl: before?.profileUrl || contact.profileUrl,
+        connectedOn: before?.connectedOn || contact.connectedOn,
+      });
+      if (!before) { out[key] = after; added += 1; }
+      else if (JSON.stringify(before) !== JSON.stringify(after)) { out[key] = after; updated += 1; }
+    }
+    return { contactMeta: out, added, updated };
+  }
+
+  // --- Snapshot "novos e mudaram desde a última varredura" ---
+  function snapshotKey(mode, query) {
+    return `${mode === "market" ? "market" : "network"}:${normalizeForMatch(query)}`;
+  }
+
+  function buildSnapshot(rows, atIso) {
+    const profiles = {};
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const key = profileRowKey(row);
+      if (!key) continue;
+      profiles[key] = {
+        name: normalizeText(row.name || "").slice(0, 120),
+        headline: normalizeText(row.headline || "").slice(0, 300),
+      };
+    }
+    return { at: normalizeText(atIso || ""), profiles };
+  }
+
+  /**
+   * Compara a varredura atual com o snapshot anterior da mesma
+   * busca. Só afirma novo/mudou entre quem apareceu agora — quem
+   * sumiu pode ser parcial, então remoção nunca é anunciada.
+   */
+  function diffSnapshot(previous, rows) {
+    const before = previous?.profiles && typeof previous.profiles === "object" ? previous.profiles : null;
+    const current = buildSnapshot(rows).profiles;
+    if (!before) {
+      return { hasPrevious: false, newKeys: [], changed: [] };
+    }
+    const newKeys = [];
+    const changed = [];
+    for (const [key, profile] of Object.entries(current)) {
+      if (!before[key]) { newKeys.push(key); continue; }
+      if (normalizeForMatch(before[key].headline) !== normalizeForMatch(profile.headline)) {
+        changed.push({ key, name: profile.name, before: before[key].headline, after: profile.headline });
+      }
+    }
+    return { hasPrevious: true, newKeys, changed };
+  }
+
+  /** Snapshot novo = anterior + atual (parcial não apaga ninguém). */
+  function mergeSnapshot(previous, rows, atIso) {
+    const before = previous?.profiles && typeof previous.profiles === "object" ? previous.profiles : {};
+    const current = buildSnapshot(rows, atIso);
+    return { at: current.at, profiles: { ...before, ...current.profiles } };
+  }
+
   return {
     CONTACT_STATUS_ORDER,
     escapeHtml,
@@ -2072,5 +2443,28 @@
     cooldownState,
     formatCooldownRemaining,
     detectVerificationChallenge,
+    TAG_COLORS,
+    normalizeTags,
+    tagColor,
+    normalizeReminderDate,
+    reminderState,
+    normalizeContactMeta,
+    isMeaningfulContactMeta,
+    migrateContactMeta,
+    allTags,
+    metaHasTag,
+    validateSavedSearches,
+    upsertSavedSearch,
+    removeSavedSearch,
+    applyBulkToMeta,
+    buildActionQueueItems,
+    parseCsvRows,
+    normalizeConnectedOn,
+    parseConnectionsCsv,
+    mergeImportedContacts,
+    snapshotKey,
+    buildSnapshot,
+    diffSnapshot,
+    mergeSnapshot,
   };
 });

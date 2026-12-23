@@ -101,9 +101,15 @@ test("backup: exporta e valida importação saneando dados", () => {
   const result = Shared.validateContactBackup(backup);
   assert.equal(result.ok, true);
   assert.equal(result.count, 1);
+  // Schema 0.3.0: status/nota da 0.2.0 preservados, campos novos vazios.
   assert.deepEqual(result.contactMeta["ana-silva"], {
     status: "qualificado",
     note: "falar terça",
+    tags: [],
+    reminder: "",
+    name: "",
+    profileUrl: "",
+    connectedOn: "",
   });
 });
 
