@@ -681,7 +681,7 @@
       completeness: normalizeText(input?.completeness || "").slice(0, 40),
       // Dono: só identificado sim/não e a fonte, nunca o slug.
       ownerIdentified: Boolean(input?.ownerIdentified),
-      ownerSource: ["in-me", "nav-me", "nav-label", "nav-photo", "embedded-viewer", "sidebar-card", "nav-single", "conflict"]
+      ownerSource: ["in-me", "in-me-url", "in-me-canonical", "in-me-og", "in-me-viewer", "nav-me", "nav-label", "nav-photo", "embedded-viewer", "sidebar-card", "nav-single", "conflict"]
         .includes(normalizeText(input?.ownerSource || ""))
         ? normalizeText(input.ownerSource)
         : "",
@@ -691,6 +691,9 @@
         const status = Math.floor(Number(input?.ownerMeStatus) || 0);
         return status >= 100 && status <= 999 ? status : 0;
       })(),
+      // Padrão do caminho final da consulta /in/me (ex.: /in/me,
+      // /feed/), nunca slug nem identificador.
+      ownerMeFinalPath: sanitizeMeFinalPath(input?.ownerMeFinalPath || ""),
       lastError: sanitizeDiagnosticText(input?.lastError || ""),
       at: normalizeText(input?.at || ""),
     };
@@ -1067,6 +1070,33 @@
    * cai para as fontes da página. 401/403/429 param as consultas
    * diretas da sessão, como no complemento.
    */
+  /**
+   * Padrão do caminho final da consulta /in/me para o diagnóstico:
+   * só a forma do caminho (/in/me, /in/:perfil, /feed/), nunca o
+   * slug nem qualquer identificador.
+   */
+  function sanitizeMeFinalPath(finalUrl) {
+    let url = null;
+    try {
+      url = new URL(String(finalUrl ?? ""));
+    } catch (_) {
+      const raw = normalizeText(finalUrl || "");
+      return /^\/(in\/me|in\/:perfil|[a-z][a-z-]*\/|outro\/|)$/.test(raw) && raw !== "/"
+        ? raw
+        : "";
+    }
+    if (url.protocol !== "https:"
+      || !["www.linkedin.com", "linkedin.com"].includes(url.hostname)) {
+      return "/outro/";
+    }
+    const segments = url.pathname.split("/").filter(Boolean);
+    if (segments[0] === "in") {
+      return segments[1] === "me" || !segments[1] ? "/in/me" : "/in/:perfil";
+    }
+    const known = ["feed", "mynetwork", "login", "checkpoint", "authwall", "uas", "home", "search", "jobs", "messaging", "notifications"];
+    return known.includes(segments[0] || "") ? `/${segments[0]}/` : "/outro/";
+  }
+
   function parseOwnerSlugFromMeUrl(finalUrl) {
     let url = null;
     try {
@@ -1087,6 +1117,93 @@
       return "";
     }
     return identifier;
+  }
+
+  /**
+   * Caso real (diagnóstico de 22/12/2026): /in/me respondeu HTTP
+   * 200 sem redirecionar para /in/<slug>/, então a URL final não
+   * trouxe o dono. A mesma resposta, porém, é a página do próprio
+   * perfil: o link canonical, o og:url ou o publicIdentifier do
+   * viewer nela são determinísticos. Host validado estrito pelo
+   * mesmo parser da URL final; conflito ou ausência não exclui
+   * ninguém. O corpo é lido com teto e descartado após extrair.
+   */
+  function extractOwnerFromMeHtml(html) {
+    const source = String(html ?? "");
+    const found = [];
+    const push = (identifier, sourceName) => {
+      if (identifier && !found.some((item) => item.identifier === identifier && item.source === sourceName)) {
+        found.push({ identifier, source: sourceName });
+      }
+    };
+    const attrUrl = (tagPattern) => {
+      const tag = source.match(tagPattern);
+      if (!tag) return "";
+      const href = tag[0].match(/(?:href|content)\s*=\s*"([^"]+)"/i)
+        || tag[0].match(/(?:href|content)\s*=\s*'([^']+)'/i);
+      return href ? href[1].replaceAll("&amp;", "&") : "";
+    };
+    push(parseOwnerSlugFromMeUrl(attrUrl(/<link\b[^>]*rel\s*=\s*"canonical"[^>]*>/i)), "in-me-canonical");
+    push(parseOwnerSlugFromMeUrl(attrUrl(/<link\b[^>]*href\s*=\s*"[^"]*"[^>]*rel\s*=\s*"canonical"[^>]*>/i)), "in-me-canonical");
+    push(parseOwnerSlugFromMeUrl(attrUrl(/<meta\b[^>]*(?:property|name)\s*=\s*"og:url"[^>]*>/i)), "in-me-og");
+    push(parseOwnerSlugFromMeUrl(attrUrl(/<meta\b[^>]*content\s*=\s*"[^"]*"[^>]*(?:property|name)\s*=\s*"og:url"[^>]*>/i)), "in-me-og");
+    const viewerPatterns = [
+      /"viewerPublicIdentifier"\s*:\s*"([^"]+)"/,
+      /\\"viewerPublicIdentifier\\"\s*:\s*\\"([^\\"]+)\\"/,
+      /"viewer"\s*:\s*\{[\s\S]{0,900}?"publicIdentifier"\s*:\s*"([^"]+)"/,
+      /\\"viewer\\"\s*:\s*\{[\s\S]{0,900}?\\"publicIdentifier\\"\s*:\s*\\"([^\\"]+)\\"/,
+      /"currentMember"\s*:\s*\{[\s\S]{0,900}?"publicIdentifier"\s*:\s*"([^"]+)"/,
+      /\\"currentMember\\"\s*:\s*\{[\s\S]{0,900}?\\"publicIdentifier\\"\s*:\s*\\"([^\\"]+)\\"/,
+    ];
+    for (const pattern of viewerPatterns) {
+      const match = source.match(pattern);
+      if (match) {
+        const identifier = normalizePublicIdentifier(decodeUriComponentSafe(match[1]));
+        if (identifier !== "me" && isLikelyPublicIdentifier(identifier)) {
+          push(identifier, "in-me-viewer");
+        }
+      }
+    }
+    const distinct = [...new Set(found.map((item) => item.identifier))];
+    if (distinct.length !== 1) {
+      return { identifier: "", source: "", conflict: distinct.length > 1 };
+    }
+    const priority = ["in-me-canonical", "in-me-og", "in-me-viewer"];
+    const sourceName = priority.find((name) => found.some((item) => item.source === name)) || found[0].source;
+    return { identifier: distinct[0], source: sourceName, conflict: false };
+  }
+
+  /** Lê o corpo com teto de bytes e descarta o resto. */
+  async function readResponseTextCapped(response, capBytes) {
+    const cap = Math.max(1024, Number(capBytes) || 524288);
+    try {
+      const reader = response?.body?.getReader?.();
+      if (reader) {
+        const decoder = new TextDecoder();
+        let text = "";
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value?.length || 0;
+          text += decoder.decode(value, { stream: true });
+          if (total >= cap) {
+            try { await reader.cancel(); } catch (_) {}
+            break;
+          }
+        }
+        text += decoder.decode();
+        return text.slice(0, cap);
+      }
+    } catch (_) {
+      return "";
+    }
+    try {
+      if (typeof response?.text === "function") {
+        return String(await response.text()).slice(0, cap);
+      }
+    } catch (_) {}
+    return "";
   }
 
   async function resolveOwnerViaInMe(deps) {
@@ -1120,31 +1237,54 @@
       return { ...empty, attempted: true, aborted: Boolean(deps.signal?.aborted) };
     }
     const status = Math.floor(Number(response?.status) || 0);
-    // Só a URL final interessa: o corpo é descartado sem ler nem guardar.
-    try {
-      const cancel = response?.body?.cancel?.();
-      if (cancel && typeof cancel.catch === "function") {
-        cancel.catch(() => {});
+    const finalPath = sanitizeMeFinalPath(response?.url || "");
+    const cancelBody = () => {
+      try {
+        const cancel = response?.body?.cancel?.();
+        if (cancel && typeof cancel.catch === "function") {
+          cancel.catch(() => {});
+        }
+      } catch (_) {
+        // Corpo não cancelável termina sozinho; nada foi guardado.
       }
-    } catch (_) {
-      // Corpo não cancelável termina sozinho; nada foi guardado.
-    }
+    };
     if ([401, 403, 429].includes(status)) {
+      cancelBody();
       if (deps.onBlocked) {
         deps.onBlocked(status);
       }
-      return { ...empty, attempted: true, status, blocked: true };
+      return { ...empty, attempted: true, status, blocked: true, finalPath };
     }
     if (!response?.ok) {
-      return { ...empty, attempted: true, status };
+      cancelBody();
+      return { ...empty, attempted: true, status, finalPath };
     }
-    const identifier = parseOwnerSlugFromMeUrl(response.url || "");
+    const fromUrl = parseOwnerSlugFromMeUrl(response.url || "");
+    if (fromUrl) {
+      // Redirecionou para o perfil: corpo descartado sem ler.
+      cancelBody();
+      return {
+        identifier: fromUrl,
+        source: "in-me-url",
+        identified: true,
+        attempted: true,
+        status,
+        finalPath,
+      };
+    }
+    // HTTP 200 sem slug na URL final (caso real de 22/12/2026): a
+    // própria resposta é a página do dono. Lê com teto, extrai o
+    // canonical/og:url/viewer e descarta; nenhuma consulta extra.
+    const html = await readResponseTextCapped(response, deps.bodyCapBytes);
+    const fromBody = extractOwnerFromMeHtml(html);
     return {
-      identifier,
-      source: identifier ? "in-me" : "",
-      identified: Boolean(identifier),
+      identifier: fromBody.identifier,
+      source: fromBody.source,
+      identified: Boolean(fromBody.identifier),
       attempted: true,
       status,
+      finalPath,
+      conflict: Boolean(fromBody.conflict),
     };
   }
 
@@ -1174,7 +1314,7 @@
   /** /in/me manda; sem ele, valem as fontes da página; sem nenhuma, ninguém é excluído. */
   function combineOwnerResolution(meResult, pageResolved) {
     if (meResult?.identifier) {
-      return { identifier: meResult.identifier, source: "in-me", identified: true, conflict: false };
+      return { identifier: meResult.identifier, source: meResult.source || "in-me", identified: true, conflict: false };
     }
     if (pageResolved?.identified && pageResolved.identifier) {
       return {
@@ -1451,6 +1591,8 @@
     extractOwnerCandidatesFromHtml,
     resolveOwnerIdentifier,
     parseOwnerSlugFromMeUrl,
+    sanitizeMeFinalPath,
+    extractOwnerFromMeHtml,
     resolveOwnerViaInMe,
     createInMeOwnerResolver,
     combineOwnerResolution,

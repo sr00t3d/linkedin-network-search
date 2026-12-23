@@ -77,7 +77,7 @@
     ownerIdentifier: "",
     ownerSource: "",
     ownerMeResolver: null,
-    scanMeta: { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "", ownerMeAttempted: false, ownerMeStatus: 0 },
+    scanMeta: { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "", ownerMeAttempted: false, ownerMeStatus: 0, ownerMeFinalPath: "" },
   };
   const scrollLockState = {
     locked: false,
@@ -303,6 +303,7 @@
         ownerSource: state.scanMeta.ownerSource,
         ownerMeAttempted: state.scanMeta.ownerMeAttempted,
         ownerMeStatus: state.scanMeta.ownerMeStatus,
+        ownerMeFinalPath: state.scanMeta.ownerMeFinalPath,
         lastError: state.lastError,
         at: new Date().toISOString(),
       })
@@ -374,7 +375,9 @@
   /**
    * Dono determinístico: uma consulta same-origin a /in/me por sessão
    * do painel (cache em memória, slug nunca persistido), seguindo o
-   * redirecionamento e lendo só a URL final. Conta no teto de
+   * redirecionamento; se responder 200 sem slug na URL final, lê
+   * o canonical/og:url/viewer da própria resposta (com teto) e
+   * descarta o corpo. Conta no teto de
    * 20 consultas/min, respeita o Parar e 401/403/429 param as
    * consultas diretas da sessão. Falha é invisível e cai para as
    * fontes da página; sem nenhuma, ninguém é excluído por chute.
@@ -397,11 +400,14 @@
         const me = await state.ownerMeResolver.resolve(state.scanAbortController?.signal);
         state.scanMeta.ownerMeAttempted = Boolean(me?.attempted);
         state.scanMeta.ownerMeStatus = Number(me?.status) || 0;
+        state.scanMeta.ownerMeFinalPath = Shared.sanitizeMeFinalPath
+          ? Shared.sanitizeMeFinalPath(me?.finalPath || "")
+          : "";
         if (me?.identifier) {
           state.ownerIdentifier = me.identifier;
-          state.ownerSource = "in-me";
+          state.ownerSource = me.source || "in-me";
           state.scanMeta.ownerIdentified = true;
-          state.scanMeta.ownerSource = "in-me";
+          state.scanMeta.ownerSource = me.source || "in-me";
           return me.identifier;
         }
       }
@@ -2459,7 +2465,7 @@
 
     state.truncationNotice = "";
     state.lastError = "";
-    state.scanMeta = { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "", ownerMeAttempted: false, ownerMeStatus: 0 };
+    state.scanMeta = { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "", ownerMeAttempted: false, ownerMeStatus: 0, ownerMeFinalPath: "" };
     if (state.sourceMode === "network") {
       const known = readKnownListTotal();
       if (known) {
@@ -3889,7 +3895,7 @@
       `motivo do fim: ${state.scanMeta.endReason || "(nenhum)"}`,
       `completude: ${state.scanMeta.completeness?.reason || "(nenhuma)"}`,
       `dono identificado: ${state.scanMeta.ownerIdentified ? "sim" : "nao"}${state.scanMeta.ownerSource ? ` (fonte: ${state.scanMeta.ownerSource})` : ""}`,
-      `consulta /in/me: ${state.scanMeta.ownerMeAttempted ? `tentada (HTTP ${state.scanMeta.ownerMeStatus || "sem resposta"})` : "nao tentada"}`,
+      `consulta /in/me: ${state.scanMeta.ownerMeAttempted ? `tentada (HTTP ${state.scanMeta.ownerMeStatus || "sem resposta"}${state.scanMeta.ownerMeFinalPath ? `, caminho final ${state.scanMeta.ownerMeFinalPath}` : ""})` : "nao tentada"}`,
       `ultimo erro: ${(Shared ? Shared.sanitizeDiagnosticText(state.lastError) : state.lastError) || "(nenhum)"}`,
       `aviso: ${state.truncationNotice || "(nenhum)"}`,
       `navegador: ${navigator.userAgent}`,

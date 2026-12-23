@@ -68,7 +68,7 @@ test("dono /in/me: uma consulta same-origin, corpo descartado, dono fora da colh
   assert.equal(throttled, 1, "conta no teto de consultas existente");
   assert.equal(response.bodyCancelled, true, "corpo descartado sem ler");
   assert.equal(me.identifier, "dono-ficticio");
-  assert.equal(me.source, "in-me");
+  assert.equal(me.source, "in-me-url");
   assert.equal(me.attempted, true);
   assert.equal(me.status, 200);
 
@@ -106,11 +106,11 @@ test("dono /in/me: falha de rede cai para as fontes da página; sem nenhuma, nin
 
   // /in/me manda mesmo se a página apontar outra pessoa.
   const meWins = Shared.combineOwnerResolution(
-    { identifier: "dono-ficticio", source: "in-me", identified: true },
+    { identifier: "dono-ficticio", source: "in-me-url", identified: true },
     { identifier: "outra-pessoa", source: "nav-photo", identified: true }
   );
   assert.equal(meWins.identifier, "dono-ficticio");
-  assert.equal(meWins.source, "in-me");
+  assert.equal(meWins.source, "in-me-url");
 });
 
 test("dono /in/me: 401/403/429 param consultas da sessão e não repetem", async () => {
@@ -216,4 +216,127 @@ test("diagnóstico: fonte in-me e status da consulta, nunca o slug", () => {
   });
   assert.equal(bogus.ownerSource, "");
   assert.equal(bogus.ownerMeStatus, 0);
+});
+
+// Caso real de 22/12/2026: /in/me respondeu HTTP 200, dono não
+// identificado — sem redirect para /in/<slug>/. A própria resposta
+// é a página do dono; canonical/og:url/viewer nela resolvem, sem
+// consulta extra e com o corpo lido sob teto e descartado.
+function fakeHtmlResponse({ status = 200, url = "https://www.linkedin.com/in/me", html = "" } = {}) {
+  const response = fakeResponse({ status, url });
+  response.text = async () => html;
+  response.body = { cancel: async () => { response.bodyCancelled = true; } };
+  return response;
+}
+
+test("dono /in/me 200 sem redirect: canonical da própria resposta resolve", async () => {
+  const html = `<html><head><link rel="canonical" href="https://www.linkedin.com/in/dono-ficticio/"></head><body>perfil</body></html>`;
+  const me = await Shared.resolveOwnerViaInMe({
+    fetchFn: async () => fakeHtmlResponse({ html }),
+  });
+  assert.equal(me.identifier, "dono-ficticio");
+  assert.equal(me.source, "in-me-canonical");
+  assert.equal(me.attempted, true);
+  assert.equal(me.status, 200);
+  assert.equal(me.finalPath, "/in/me");
+  assert.equal(Shared.isOwnerProfile({ publicIdentifier: "dono-ficticio" }, me.identifier), true);
+});
+
+test("dono /in/me 200 sem redirect: og:url e viewer resolvem; ordem de atributos não importa", async () => {
+  const og = await Shared.resolveOwnerViaInMe({
+    fetchFn: async () => fakeHtmlResponse({
+      html: `<meta content="https://www.linkedin.com/in/dono-ficticio/" property="og:url">`,
+    }),
+  });
+  assert.equal(og.identifier, "dono-ficticio");
+  assert.equal(og.source, "in-me-og");
+
+  const viewer = await Shared.resolveOwnerViaInMe({
+    fetchFn: async () => fakeHtmlResponse({
+      html: `<script>{"viewer":{"publicIdentifier":"dono-ficticio"}}</script>`,
+    }),
+  });
+  assert.equal(viewer.identifier, "dono-ficticio");
+  assert.equal(viewer.source, "in-me-viewer");
+
+  const canonicalReversed = Shared.extractOwnerFromMeHtml(
+    `<link href="https://linkedin.com/in/dono-ficticio" rel="canonical">`
+  );
+  assert.equal(canonicalReversed.identifier, "dono-ficticio");
+  assert.equal(canonicalReversed.source, "in-me-canonical");
+});
+
+test("dono /in/me 200 sem nada aproveitável: ninguém excluído, caminho final no diagnóstico", async () => {
+  const me = await Shared.resolveOwnerViaInMe({
+    fetchFn: async () => fakeHtmlResponse({
+      url: "https://www.linkedin.com/feed/",
+      html: `<html><head><title>Feed</title></head><body>sem dono aqui</body></html>`,
+    }),
+  });
+  assert.equal(me.identifier, "");
+  assert.equal(me.identified, false);
+  assert.equal(me.finalPath, "/feed/");
+  const nobody = Shared.combineOwnerResolution(me, { identifier: "", source: "", identified: false });
+  assert.equal(nobody.identified, false);
+});
+
+test("dono /in/me: canonical de host estranho ou http é rejeitado; conflito não exclui", async () => {
+  const evil = await Shared.resolveOwnerViaInMe({
+    fetchFn: async () => fakeHtmlResponse({
+      html: `<link rel="canonical" href="https://evil.example/in/dono-ficticio/">`,
+    }),
+  });
+  assert.equal(evil.identifier, "");
+
+  const http = Shared.extractOwnerFromMeHtml(
+    `<link rel="canonical" href="http://www.linkedin.com/in/dono-ficticio/">`
+  );
+  assert.equal(http.identifier, "");
+
+  const conflict = Shared.extractOwnerFromMeHtml(
+    `<link rel="canonical" href="https://www.linkedin.com/in/dono-ficticio/">`
+    + `<meta property="og:url" content="https://www.linkedin.com/in/outra-pessoa/">`
+  );
+  assert.equal(conflict.identifier, "");
+  assert.equal(conflict.conflict, true);
+});
+
+test("dono /in/me: corpo lido com teto; redirect com slug não lê corpo", async () => {
+  const big = "x".repeat(600000)
+    + `<link rel="canonical" href="https://www.linkedin.com/in/dono-ficticio/">`;
+  const capped = await Shared.resolveOwnerViaInMe({
+    fetchFn: async () => fakeHtmlResponse({ html: big }),
+  });
+  assert.equal(capped.identifier, "", "canonical além do teto não é lido");
+
+  let textRead = false;
+  const redirected = fakeResponse({ url: "https://www.linkedin.com/in/dono-ficticio/" });
+  redirected.text = async () => { textRead = true; return ""; };
+  const me = await Shared.resolveOwnerViaInMe({ fetchFn: async () => redirected });
+  assert.equal(me.source, "in-me-url");
+  assert.equal(me.finalPath, "/in/:perfil");
+  assert.equal(textRead, false);
+  assert.equal(redirected.bodyCancelled, true);
+});
+
+test("diagnóstico: sub-fonte e caminho final sanitizado, nunca slug", () => {
+  const record = Shared.buildDiagnosticRecord({
+    ownerIdentified: true,
+    ownerSource: "in-me-canonical",
+    ownerMeAttempted: true,
+    ownerMeStatus: 200,
+    ownerMeFinalPath: "/in/me",
+  });
+  assert.equal(record.ownerSource, "in-me-canonical");
+  assert.equal(record.ownerMeFinalPath, "/in/me");
+
+  // Slug cru ou URL completa nunca entram no registro.
+  const dirty = Shared.buildDiagnosticRecord({
+    ownerSource: "in-me-og",
+    ownerMeFinalPath: "https://www.linkedin.com/in/dono-ficticio/",
+  });
+  assert.equal(dirty.ownerMeFinalPath, "/in/:perfil");
+  assert.equal(JSON.stringify(dirty).includes("dono-ficticio"), false);
+  assert.equal(Shared.sanitizeMeFinalPath("https://www.linkedin.com/in/me"), "/in/me");
+  assert.equal(Shared.sanitizeMeFinalPath("https://evil.example/in/dono-ficticio/"), "/outro/");
 });

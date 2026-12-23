@@ -37,7 +37,10 @@ Relançamento profissional: mesma ideia, acabamento de produto.
   (navegação, foto do topo, card lateral, dados embutidos) como
   reserva; sem identificação nenhuma, ninguém é excluído por chute.
   O diagnóstico registra se essa consulta foi tentada e o status
-  dela, sem nenhum dado pessoal. A leitura da Rede começa do topo da
+  dela, sem nenhum dado pessoal. Se a resposta vier sem o endereço
+  do perfil, a extensão lê o endereço canônico da própria resposta
+  (com teto de tamanho, descartando o resto) — nenhuma consulta
+  extra. A leitura da Rede começa do topo da
   lista, para a cobertura não depender de onde a página estava
   rolada, e o resultado parcial diz o motivo em linguagem simples
   (lista que parou de carregar, limite de segurança ou busca que
