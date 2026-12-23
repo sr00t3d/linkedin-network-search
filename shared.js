@@ -681,7 +681,7 @@
       completeness: normalizeText(input?.completeness || "").slice(0, 40),
       // Dono: só identificado sim/não e a fonte, nunca o slug.
       ownerIdentified: Boolean(input?.ownerIdentified),
-      ownerSource: ["in-me", "in-me-url", "in-me-canonical", "in-me-og", "in-me-viewer", "nav-me", "nav-label", "nav-photo", "embedded-viewer", "sidebar-card", "nav-single", "conflict"]
+      ownerSource: ["in-me", "in-me-url", "in-me-canonical", "in-me-og", "in-me-viewer", "voyager-me", "pagina", "nenhuma", "nav-me", "nav-label", "nav-photo", "embedded-viewer", "sidebar-card", "nav-single", "conflict"]
         .includes(normalizeText(input?.ownerSource || ""))
         ? normalizeText(input.ownerSource)
         : "",
@@ -694,6 +694,35 @@
       // Padrão do caminho final da consulta /in/me (ex.: /in/me,
       // /feed/), nunca slug nem identificador.
       ownerMeFinalPath: sanitizeMeFinalPath(input?.ownerMeFinalPath || ""),
+      // Corpo do /in/me: só tamanho, teto e presença das fontes
+      // (sim/não), nunca valores. Distingue ausência de conflito.
+      ownerMeBodyRead: Boolean(input?.ownerMeBodyRead),
+      ownerMeBodyBytes: Math.min(10485760, Math.max(0, Math.floor(Number(input?.ownerMeBodyBytes) || 0))),
+      ownerMeBodyCapHit: Boolean(input?.ownerMeBodyCapHit),
+      ownerMeHasCanonical: Boolean(input?.ownerMeHasCanonical),
+      ownerMeHasOg: Boolean(input?.ownerMeHasOg),
+      ownerMeHasViewer: Boolean(input?.ownerMeHasViewer),
+      ownerMeConflict: Boolean(input?.ownerMeConflict),
+      // Segunda consulta de identidade (voyager/api/me), só quando
+      // o /in/me não identifica: tentada, status e presença do
+      // publicIdentifier, nunca o valor.
+      ownerVoyagerMeAttempted: Boolean(input?.ownerVoyagerMeAttempted),
+      ownerVoyagerMeStatus: (() => {
+        const status = Math.floor(Number(input?.ownerVoyagerMeStatus) || 0);
+        return status >= 100 && status <= 999 ? status : 0;
+      })(),
+      ownerVoyagerMeSkipReason: ["sem-csrf", "bloqueado", "parado", "nao-precisou"]
+        .includes(normalizeText(input?.ownerVoyagerMeSkipReason || ""))
+        ? normalizeText(input.ownerVoyagerMeSkipReason)
+        : "",
+      ownerVoyagerMeHasPublicIdentifier: Boolean(input?.ownerVoyagerMeHasPublicIdentifier),
+      ownerVoyagerMeJsonOk: ["sim", "nao"].includes(normalizeText(input?.ownerVoyagerMeJsonOk || ""))
+        ? normalizeText(input.ownerVoyagerMeJsonOk)
+        : "",
+      ownerVoyagerMeBodyBytes: Math.min(10485760, Math.max(0, Math.floor(Number(input?.ownerVoyagerMeBodyBytes) || 0))),
+      ownerVoyagerMeBodyCapHit: Boolean(input?.ownerVoyagerMeBodyCapHit),
+      ownerVoyagerMeConflict: Boolean(input?.ownerVoyagerMeConflict),
+      ownerConflict: Boolean(input?.ownerConflict),
       lastError: sanitizeDiagnosticText(input?.lastError || ""),
       at: normalizeText(input?.at || ""),
     };
@@ -1143,6 +1172,11 @@
         || tag[0].match(/(?:href|content)\s*=\s*'([^']+)'/i);
       return href ? href[1].replaceAll("&amp;", "&") : "";
     };
+    const presence = {
+      canonical: /<link\b[^>]*rel\s*=\s*["']canonical["'][^>]*>/i.test(source),
+      og: /<meta\b[^>]*(?:property|name)\s*=\s*["']og:url["'][^>]*>/i.test(source),
+      viewer: false,
+    };
     push(parseOwnerSlugFromMeUrl(attrUrl(/<link\b[^>]*rel\s*=\s*"canonical"[^>]*>/i)), "in-me-canonical");
     push(parseOwnerSlugFromMeUrl(attrUrl(/<link\b[^>]*href\s*=\s*"[^"]*"[^>]*rel\s*=\s*"canonical"[^>]*>/i)), "in-me-canonical");
     push(parseOwnerSlugFromMeUrl(attrUrl(/<meta\b[^>]*(?:property|name)\s*=\s*"og:url"[^>]*>/i)), "in-me-og");
@@ -1158,6 +1192,7 @@
     for (const pattern of viewerPatterns) {
       const match = source.match(pattern);
       if (match) {
+        presence.viewer = true;
         const identifier = normalizePublicIdentifier(decodeUriComponentSafe(match[1]));
         if (identifier !== "me" && isLikelyPublicIdentifier(identifier)) {
           push(identifier, "in-me-viewer");
@@ -1166,14 +1201,19 @@
     }
     const distinct = [...new Set(found.map((item) => item.identifier))];
     if (distinct.length !== 1) {
-      return { identifier: "", source: "", conflict: distinct.length > 1 };
+      return { identifier: "", source: "", conflict: distinct.length > 1, presence };
     }
     const priority = ["in-me-canonical", "in-me-og", "in-me-viewer"];
     const sourceName = priority.find((name) => found.some((item) => item.source === name)) || found[0].source;
-    return { identifier: distinct[0], source: sourceName, conflict: false };
+    return { identifier: distinct[0], source: sourceName, conflict: false, presence };
   }
 
-  /** Lê o corpo com teto de bytes e descarta o resto. */
+  /**
+   * Lê o corpo com teto de bytes e descarta o resto. Devolve também
+   * quantos bytes foram lidos e se o teto foi atingido, para o
+   * diagnóstico distinguir "fonte ausente" de "fonte além do teto"
+   * sem guardar valor nenhum.
+   */
   async function readResponseTextCapped(response, capBytes) {
     const cap = Math.max(1024, Number(capBytes) || 524288);
     try {
@@ -1182,32 +1222,44 @@
         const decoder = new TextDecoder();
         let text = "";
         let total = 0;
+        let capHit = false;
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
           total += value?.length || 0;
           text += decoder.decode(value, { stream: true });
           if (total >= cap) {
+            capHit = true;
             try { await reader.cancel(); } catch (_) {}
             break;
           }
         }
         text += decoder.decode();
-        return text.slice(0, cap);
+        return { text: text.slice(0, cap), bytesRead: Math.min(total, cap), capHit };
       }
     } catch (_) {
-      return "";
+      return { text: "", bytesRead: 0, capHit: false };
     }
     try {
       if (typeof response?.text === "function") {
-        return String(await response.text()).slice(0, cap);
+        const full = String(await response.text());
+        const byteLength = new TextEncoder().encode(full).length;
+        return {
+          text: full.slice(0, cap),
+          bytesRead: Math.min(byteLength, cap),
+          capHit: byteLength > cap,
+        };
       }
     } catch (_) {}
-    return "";
+    return { text: "", bytesRead: 0, capHit: false };
   }
 
   async function resolveOwnerViaInMe(deps) {
-    const empty = { identifier: "", source: "", identified: false, attempted: false, status: 0 };
+    const emptyBody = {
+      bodyRead: false, bodyBytes: 0, bodyCapHit: false,
+      hasCanonical: false, hasOg: false, hasViewer: false, conflict: false,
+    };
+    const empty = { identifier: "", source: "", identified: false, attempted: false, status: 0, ...emptyBody };
     if (typeof deps?.fetchFn !== "function") {
       return empty;
     }
@@ -1275,8 +1327,8 @@
     // HTTP 200 sem slug na URL final (caso real de 22/12/2026): a
     // própria resposta é a página do dono. Lê com teto, extrai o
     // canonical/og:url/viewer e descarta; nenhuma consulta extra.
-    const html = await readResponseTextCapped(response, deps.bodyCapBytes);
-    const fromBody = extractOwnerFromMeHtml(html);
+    const body = await readResponseTextCapped(response, deps.bodyCapBytes);
+    const fromBody = extractOwnerFromMeHtml(body.text);
     return {
       identifier: fromBody.identifier,
       source: fromBody.source,
@@ -1285,6 +1337,12 @@
       status,
       finalPath,
       conflict: Boolean(fromBody.conflict),
+      bodyRead: true,
+      bodyBytes: body.bytesRead,
+      bodyCapHit: body.capHit,
+      hasCanonical: Boolean(fromBody.presence?.canonical),
+      hasOg: Boolean(fromBody.presence?.og),
+      hasViewer: Boolean(fromBody.presence?.viewer),
     };
   }
 
@@ -1307,6 +1365,228 @@
           });
         }
         return cached;
+      },
+    };
+  }
+
+
+  /**
+   * Caso real (diagnóstico de 22/12/2026, rodada 2): o /in/me
+   * respondeu HTTP 200 com caminho final /in/me e o corpo não
+   * trouxe canonical/og/viewer aproveitável — dono seguiu sem
+   * identificação e apareceu como lead. O fallback seguinte é o
+   * endpoint de identidade da própria sessão que o mapeamento
+   * Voyager já conhece: GET voyager/api/me com o CSRF do
+   * JSESSIONID e os mesmos headers da consulta direta existente.
+   * Só o publicIdentifier do miniProfile/viewer da resposta vale,
+   * com validação estrita de slug; mais de um distinto é conflito
+   * e ninguém é excluído por chute.
+   */
+  function extractOwnerFromVoyagerMeJson(data) {
+    const found = [];
+    let hasPublicIdentifier = false;
+    const push = (raw) => {
+      if (typeof raw !== "string" || !raw) return;
+      hasPublicIdentifier = true;
+      const identifier = normalizePublicIdentifier(decodeUriComponentSafe(raw));
+      if (identifier !== "me" && isLikelyPublicIdentifier(identifier)
+        && !found.includes(identifier)) {
+        found.push(identifier);
+      }
+    };
+    const fromMiniProfile = (node) => {
+      if (node && typeof node === "object") push(node.publicIdentifier);
+    };
+    const visitIdentityNode = (node) => {
+      if (!node || typeof node !== "object") return;
+      fromMiniProfile(node.miniProfile);
+      if (node.viewer && typeof node.viewer === "object") {
+        push(node.viewer.publicIdentifier);
+        fromMiniProfile(node.viewer.miniProfile);
+      }
+      if (node.currentMember && typeof node.currentMember === "object") {
+        push(node.currentMember.publicIdentifier);
+        fromMiniProfile(node.currentMember.miniProfile);
+      }
+    };
+    if (data && typeof data === "object") {
+      visitIdentityNode(data);
+      visitIdentityNode(data.data);
+      // Resposta normalizada: o miniProfile do dono vem em included.
+      // Só vale se houver um único publicIdentifier distinto entre
+      // os nós MiniProfile; vários distintos é conflito.
+      const included = Array.isArray(data.included) ? data.included : [];
+      for (const entry of included) {
+        if (entry && typeof entry === "object"
+          && String(entry.$type || "").includes("MiniProfile")) {
+          push(entry.publicIdentifier);
+        }
+      }
+    }
+    if (found.length !== 1) {
+      return {
+        identifier: "",
+        source: "",
+        conflict: found.length > 1,
+        hasPublicIdentifier,
+      };
+    }
+    return { identifier: found[0], source: "voyager-me", conflict: false, hasPublicIdentifier };
+  }
+
+  async function resolveOwnerViaVoyagerMe(deps) {
+    const empty = {
+      identifier: "", source: "", identified: false, attempted: false,
+      status: 0, skipReason: "", hasPublicIdentifier: false, jsonOk: "",
+      bodyBytes: 0, bodyCapHit: false, conflict: false,
+    };
+    if (typeof deps?.fetchFn !== "function") {
+      return empty;
+    }
+    if (deps.isBlocked && deps.isBlocked()) {
+      return { ...empty, skipped: true, skipReason: "bloqueado" };
+    }
+    if (deps.signal?.aborted) {
+      return { ...empty, aborted: true, skipReason: "parado" };
+    }
+    const csrfToken = typeof deps.csrfToken === "function"
+      ? deps.csrfToken()
+      : deps.csrfToken;
+    if (!csrfToken) {
+      // Sem confirmação de login na página não há consulta: o
+      // diagnóstico registra o motivo em vez de silêncio.
+      return { ...empty, skipped: true, skipReason: "sem-csrf" };
+    }
+    if (deps.beforeRequest) {
+      await deps.beforeRequest();
+    }
+    if (deps.signal?.aborted) {
+      return { ...empty, aborted: true, skipReason: "parado" };
+    }
+    let response = null;
+    try {
+      response = await deps.fetchFn("https://www.linkedin.com/voyager/api/me", {
+        method: "GET",
+        credentials: "include",
+        headers: {
+          "csrf-token": csrfToken,
+          "x-restli-protocol-version": "2.0.0",
+          accept: "application/vnd.linkedin.normalized+json+2.1",
+        },
+        signal: deps.signal,
+      });
+    } catch (_) {
+      return { ...empty, attempted: true, aborted: Boolean(deps.signal?.aborted) };
+    }
+    const status = Math.floor(Number(response?.status) || 0);
+    const cancelBody = () => {
+      try {
+        const cancel = response?.body?.cancel?.();
+        if (cancel && typeof cancel.catch === "function") {
+          cancel.catch(() => {});
+        }
+      } catch (_) {}
+    };
+    if ([401, 403, 429].includes(status)) {
+      cancelBody();
+      if (deps.onBlocked) {
+        deps.onBlocked(status);
+      }
+      return { ...empty, attempted: true, status, blocked: true };
+    }
+    if (!response?.ok) {
+      cancelBody();
+      return { ...empty, attempted: true, status };
+    }
+    const body = await readResponseTextCapped(response, deps.bodyCapBytes);
+    let data = null;
+    try {
+      data = JSON.parse(body.text);
+    } catch (_) {
+      return {
+        ...empty, attempted: true, status, jsonOk: "nao",
+        bodyBytes: body.bytesRead, bodyCapHit: body.capHit,
+      };
+    }
+    const extracted = extractOwnerFromVoyagerMeJson(data);
+    return {
+      identifier: extracted.identifier,
+      source: extracted.source,
+      identified: Boolean(extracted.identifier),
+      attempted: true,
+      status,
+      hasPublicIdentifier: extracted.hasPublicIdentifier,
+      jsonOk: "sim",
+      bodyBytes: body.bytesRead,
+      bodyCapHit: body.capHit,
+      conflict: Boolean(extracted.conflict),
+    };
+  }
+
+  /**
+   * Orquestrador do dono: /in/me primeiro; só se ele não
+   * identificar (e a sessão não estiver barrada) entra UMA
+   * consulta voyager/api/me. Cada consulta tem cache próprio de
+   * sessão — resultado e falha ficam, Parar antes do envio não
+   * envenena o cache da consulta que nem saiu. As duas contam no
+   * teto de 20 consultas/min via beforeRequest.
+   */
+  function createOwnerResolver(deps) {
+    let cachedMe = null;
+    let cachedVoyager = null;
+    const resolveMe = (signal) => {
+      if (!cachedMe) {
+        cachedMe = resolveOwnerViaInMe({ ...deps, signal }).then((result) => {
+          if (!result.attempted && !result.skipped) cachedMe = null;
+          return result;
+        });
+      }
+      return cachedMe;
+    };
+    const resolveVoyager = (signal) => {
+      if (!cachedVoyager) {
+        cachedVoyager = resolveOwnerViaVoyagerMe({ ...deps, signal }).then((result) => {
+          if (!result.attempted && !result.skipped) cachedVoyager = null;
+          return result;
+        });
+      }
+      return cachedVoyager;
+    };
+    return {
+      async resolve(signal) {
+        const me = await resolveMe(signal);
+        const notTried = {
+          attempted: false, status: 0, skipReason: "nao-precisou",
+          hasPublicIdentifier: false, jsonOk: "", bodyBytes: 0,
+          bodyCapHit: false, conflict: false,
+        };
+        if (me.identifier) {
+          return { ...me, meConflict: Boolean(me.conflict), voyagerMe: notTried };
+        }
+        if (me.blocked || (deps.isBlocked && deps.isBlocked())) {
+          return { ...me, meConflict: Boolean(me.conflict), voyagerMe: { ...notTried, skipReason: "bloqueado" } };
+        }
+        if (signal?.aborted) {
+          return { ...me, meConflict: Boolean(me.conflict), voyagerMe: { ...notTried, skipReason: "parado" } };
+        }
+        const voyager = await resolveVoyager(signal);
+        if (voyager.identifier) {
+          return {
+            ...me,
+            identifier: voyager.identifier,
+            source: voyager.source,
+            identified: true,
+            meConflict: Boolean(me.conflict),
+            conflict: Boolean(me.conflict),
+            voyagerMe: voyager,
+          };
+        }
+        return {
+          ...me,
+          meConflict: Boolean(me.conflict),
+          conflict: Boolean(me.conflict || voyager.conflict),
+          voyagerMe: voyager,
+        };
       },
     };
   }
@@ -1595,6 +1875,9 @@
     extractOwnerFromMeHtml,
     resolveOwnerViaInMe,
     createInMeOwnerResolver,
+    extractOwnerFromVoyagerMeJson,
+    resolveOwnerViaVoyagerMe,
+    createOwnerResolver,
     combineOwnerResolution,
     pluralNoun,
     returnToTopPlan,

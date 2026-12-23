@@ -340,3 +340,226 @@ test("diagnóstico: sub-fonte e caminho final sanitizado, nunca slug", () => {
   assert.equal(Shared.sanitizeMeFinalPath("https://www.linkedin.com/in/me"), "/in/me");
   assert.equal(Shared.sanitizeMeFinalPath("https://evil.example/in/dono-ficticio/"), "/outro/");
 });
+
+// Caso real de 22/12/2026, rodada 2: /in/me HTTP 200, caminho final
+// /in/me, corpo sem canonical/og/viewer aproveitável, dono ainda
+// como match. Fallback: UMA consulta voyager/api/me da própria
+// sessão (CSRF da página), publicIdentifier do miniProfile/viewer.
+function fakeJsonResponse({ status = 200, json = null, text = null } = {}) {
+  const response = fakeResponse({ status, url: "https://www.linkedin.com/voyager/api/me" });
+  response.text = async () => (text !== null ? text : JSON.stringify(json));
+  response.body = { cancel: async () => { response.bodyCancelled = true; } };
+  return response;
+}
+
+test("dono rodada 3: /in/me 200 sem fontes, voyager/api/me identifica e exclui", async () => {
+  const calls = [];
+  let throttled = 0;
+  const resolver = Shared.createOwnerResolver({
+    fetchFn: async (url, options) => {
+      calls.push({ url, options });
+      if (url.endsWith("/in/me")) {
+        return fakeHtmlResponse({ html: `<html><head><title>Perfil</title></head><body>sem fontes</body></html>` });
+      }
+      return fakeJsonResponse({ json: { miniProfile: { publicIdentifier: "dono-ficticio" } } });
+    },
+    beforeRequest: async () => { throttled += 1; },
+    csrfToken: () => "csrf-ficticio",
+  });
+  const me = await resolver.resolve();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, "https://www.linkedin.com/in/me");
+  assert.equal(calls[1].url, "https://www.linkedin.com/voyager/api/me");
+  assert.equal(calls[1].options.method, "GET");
+  assert.equal(calls[1].options.credentials, "include");
+  assert.equal(calls[1].options.headers["csrf-token"], "csrf-ficticio");
+  assert.equal(calls[1].options.headers["x-restli-protocol-version"], "2.0.0");
+  assert.equal(throttled, 2, "as duas consultas contam no teto");
+  assert.equal(me.identifier, "dono-ficticio");
+  assert.equal(me.source, "voyager-me");
+  assert.equal(me.voyagerMe.attempted, true);
+  assert.equal(me.voyagerMe.status, 200);
+  assert.equal(me.voyagerMe.hasPublicIdentifier, true);
+  assert.equal(me.voyagerMe.jsonOk, "sim");
+  assert.equal(me.bodyRead, true);
+  assert.equal(me.hasCanonical, false);
+  assert.equal(me.hasOg, false);
+  assert.equal(me.hasViewer, false);
+  assert.equal(Shared.isOwnerProfile({ publicIdentifier: "dono-ficticio" }, me.identifier), true);
+});
+
+test("dono rodada 3: /in/me que identifica não gasta a segunda consulta", async () => {
+  let fetches = 0;
+  const resolver = Shared.createOwnerResolver({
+    fetchFn: async () => {
+      fetches += 1;
+      return fakeResponse({ url: "https://www.linkedin.com/in/dono-ficticio/" });
+    },
+    csrfToken: () => "csrf-ficticio",
+  });
+  const me = await resolver.resolve();
+  assert.equal(me.source, "in-me-url");
+  assert.equal(fetches, 1);
+  assert.equal(me.voyagerMe.attempted, false);
+  assert.equal(me.voyagerMe.skipReason, "nao-precisou");
+});
+
+test("dono rodada 3: voyager/api/me 401/403/429 bloqueia a sessão e não repete", async () => {
+  for (const status of [401, 403, 429]) {
+    const calls = [];
+    let blockedWith = 0;
+    const resolver = Shared.createOwnerResolver({
+      fetchFn: async (url) => {
+        calls.push(url);
+        if (url.endsWith("/in/me")) return fakeHtmlResponse({ html: "<html>sem fontes</html>" });
+        return fakeJsonResponse({ status, json: {} });
+      },
+      csrfToken: () => "csrf-ficticio",
+      onBlocked: (code) => { blockedWith = code; },
+    });
+    const first = await resolver.resolve();
+    assert.equal(first.identifier, "");
+    assert.equal(first.voyagerMe.attempted, true);
+    assert.equal(first.voyagerMe.status, status);
+    assert.equal(blockedWith, status);
+    const second = await resolver.resolve();
+    assert.equal(second.voyagerMe.status, status);
+    assert.equal(calls.length, 2, `HTTP ${status}: uma consulta de cada, sem repetir`);
+  }
+});
+
+test("dono rodada 3: JSON sem publicIdentifier, slug inválido ou conflito não exclui", async () => {
+  const semId = Shared.extractOwnerFromVoyagerMeJson({ miniProfile: { firstName: "Dono" } });
+  assert.equal(semId.identifier, "");
+  assert.equal(semId.hasPublicIdentifier, false);
+
+  const invalido = Shared.extractOwnerFromVoyagerMeJson({
+    miniProfile: { publicIdentifier: "ACoAA1234567890abcdef" },
+  });
+  assert.equal(invalido.identifier, "");
+  assert.equal(invalido.hasPublicIdentifier, true);
+
+  const conflito = Shared.extractOwnerFromVoyagerMeJson({
+    miniProfile: { publicIdentifier: "dono-ficticio" },
+    included: [{ $type: "com.linkedin.voyager.identity.shared.MiniProfile", publicIdentifier: "outra-pessoa" }],
+  });
+  assert.equal(conflito.identifier, "");
+  assert.equal(conflito.conflict, true);
+
+  // Formas normalizadas que o endpoint pode devolver.
+  const viewer = Shared.extractOwnerFromVoyagerMeJson({
+    data: { viewer: { miniProfile: { publicIdentifier: "dono-ficticio" } } },
+  });
+  assert.equal(viewer.identifier, "dono-ficticio");
+  const included = Shared.extractOwnerFromVoyagerMeJson({
+    data: {},
+    included: [{ $type: "com.linkedin.voyager.identity.shared.MiniProfile", publicIdentifier: "dono-ficticio" }],
+  });
+  assert.equal(included.identifier, "dono-ficticio");
+
+  const ilegivel = await Shared.resolveOwnerViaVoyagerMe({
+    fetchFn: async () => fakeJsonResponse({ text: "<html>não é json</html>" }),
+    csrfToken: "csrf-ficticio",
+  });
+  assert.equal(ilegivel.identifier, "");
+  assert.equal(ilegivel.jsonOk, "nao");
+  assert.equal(ilegivel.attempted, true);
+});
+
+test("dono rodada 3: cache de sessão, uma consulta de cada em duas varreduras", async () => {
+  const calls = [];
+  const resolver = Shared.createOwnerResolver({
+    fetchFn: async (url) => {
+      calls.push(url);
+      if (url.endsWith("/in/me")) return fakeHtmlResponse({ html: "<html>sem fontes</html>" });
+      return fakeJsonResponse({ json: { miniProfile: {} } });
+    },
+    csrfToken: () => "csrf-ficticio",
+  });
+  const scan1 = await resolver.resolve();
+  const scan2 = await resolver.resolve();
+  assert.equal(scan1.identifier, "");
+  assert.equal(scan2.identifier, "");
+  assert.equal(calls.length, 2, "falha também fica em cache: não repete na sessão");
+});
+
+test("dono rodada 3: sem CSRF não consulta e o diagnóstico diz o motivo", async () => {
+  const calls = [];
+  const resolver = Shared.createOwnerResolver({
+    fetchFn: async (url) => {
+      calls.push(url);
+      return fakeHtmlResponse({ html: "<html>sem fontes</html>" });
+    },
+    csrfToken: () => "",
+  });
+  const me = await resolver.resolve();
+  assert.equal(calls.length, 1, "só o /in/me");
+  assert.equal(me.voyagerMe.attempted, false);
+  assert.equal(me.voyagerMe.skipReason, "sem-csrf");
+});
+
+test("diagnóstico rodada 3: corpo, presença, conflito e voyager, nunca slug", async () => {
+  const resolver = Shared.createOwnerResolver({
+    fetchFn: async (url) => {
+      if (url.endsWith("/in/me")) {
+        return fakeHtmlResponse({
+          html: `<link rel="canonical" href="https://www.linkedin.com/in/dono-ficticio/">`
+            + `<meta property="og:url" content="https://www.linkedin.com/in/outra-pessoa/">`,
+        });
+      }
+      return fakeJsonResponse({ json: { miniProfile: { publicIdentifier: "dono-ficticio" } } });
+    },
+    csrfToken: () => "csrf-ficticio",
+  });
+  const me = await resolver.resolve();
+  assert.equal(me.source, "voyager-me");
+  assert.equal(me.hasCanonical, true);
+  assert.equal(me.hasOg, true);
+  assert.equal(me.hasViewer, false);
+  assert.equal(me.meConflict, true, "canonical x og discordando é conflito registrado");
+
+  const record = Shared.buildDiagnosticRecord({
+    ownerIdentified: true,
+    ownerSource: me.source,
+    ownerMeAttempted: me.attempted,
+    ownerMeStatus: me.status,
+    ownerMeFinalPath: me.finalPath,
+    ownerMeBodyRead: me.bodyRead,
+    ownerMeBodyBytes: me.bodyBytes,
+    ownerMeBodyCapHit: me.bodyCapHit,
+    ownerMeHasCanonical: me.hasCanonical,
+    ownerMeHasOg: me.hasOg,
+    ownerMeHasViewer: me.hasViewer,
+    ownerMeConflict: me.meConflict,
+    ownerVoyagerMeAttempted: me.voyagerMe.attempted,
+    ownerVoyagerMeStatus: me.voyagerMe.status,
+    ownerVoyagerMeSkipReason: me.voyagerMe.skipReason,
+    ownerVoyagerMeHasPublicIdentifier: me.voyagerMe.hasPublicIdentifier,
+    ownerVoyagerMeJsonOk: me.voyagerMe.jsonOk,
+    ownerVoyagerMeBodyBytes: me.voyagerMe.bodyBytes,
+    ownerVoyagerMeBodyCapHit: me.voyagerMe.bodyCapHit,
+    ownerVoyagerMeConflict: me.voyagerMe.conflict,
+    ownerConflict: me.conflict,
+  });
+  assert.equal(record.ownerSource, "voyager-me");
+  assert.equal(record.ownerMeBodyRead, true);
+  assert.ok(record.ownerMeBodyBytes > 0);
+  assert.equal(record.ownerMeHasCanonical, true);
+  assert.equal(record.ownerVoyagerMeAttempted, true);
+  assert.equal(record.ownerVoyagerMeStatus, 200);
+  assert.equal(record.ownerVoyagerMeHasPublicIdentifier, true);
+  assert.equal(record.ownerVoyagerMeJsonOk, "sim");
+  assert.equal(JSON.stringify(record).includes("dono-ficticio"), false);
+  assert.equal(JSON.stringify(record).includes("outra-pessoa"), false);
+
+  const bogus = Shared.buildDiagnosticRecord({
+    ownerSource: "nenhuma",
+    ownerVoyagerMeSkipReason: "dono-ficticio",
+    ownerVoyagerMeJsonOk: "talvez",
+    ownerVoyagerMeStatus: 99999,
+  });
+  assert.equal(bogus.ownerSource, "nenhuma");
+  assert.equal(bogus.ownerVoyagerMeSkipReason, "");
+  assert.equal(bogus.ownerVoyagerMeJsonOk, "");
+  assert.equal(bogus.ownerVoyagerMeStatus, 0);
+});

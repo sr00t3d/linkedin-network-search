@@ -45,8 +45,9 @@ cuando la página rinde poco; si falla, el escaneo termina con la lectura
 de la página. Pausas entre páginas y un tope de 20 consultas por minuto
 para no sobrecargar tu cuenta. Una vez por sesión del panel, la
 extensión pregunta a LinkedIn quién eres (la misma dirección `/in/me`
-del navegador), para que no aparezcas como tu propio contacto; cuenta
-en el mismo tope y nada sale de tu navegador. Un escaneo lee hasta 1.000 perfiles (Red) o 12–14 páginas de
+del navegador), para que no aparezcas como tu propio contacto; si eso
+no te identifica, hace una consulta de identidad más a tu propia
+sesión. Las dos cuentan en el mismo tope y nada sale de tu navegador. Un escaneo lee hasta 1.000 perfiles (Red) o 12–14 páginas de
 resultados (Mercado) y avisa claramente cuando el resultado es parcial:
 en ese tope o cuando la lista deja de cargar antes de cubrir el total
 que muestra la página.

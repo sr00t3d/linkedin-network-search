@@ -42,7 +42,9 @@ falhar, a varredura conclui com a leitura da página. Pausas entre páginas
 e teto de 20 consultas por minuto para não sobrecarregar sua conta. Uma
 vez por sessão do painel, a extensão pergunta ao LinkedIn quem é você
 (o mesmo endereço `/in/me` do navegador), para você não aparecer como
-lead de si mesmo; conta no mesmo teto e nada sai do seu navegador. Uma varredura lê até
+lead de si mesmo; se isso não identificar você, ela faz mais uma
+consulta de identidade à sua própria sessão. As duas contam no mesmo
+teto e nada sai do seu navegador. Uma varredura lê até
 1.000 perfis (Rede) ou 12–14 páginas de resultado (Mercado) e avisa
 claramente quando o resultado é parcial — nesse teto ou quando a lista
 para de carregar antes de cobrir o total que a página mostra. Os resultados aparecem conforme a

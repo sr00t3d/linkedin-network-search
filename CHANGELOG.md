@@ -39,8 +39,14 @@ Relançamento profissional: mesma ideia, acabamento de produto.
   O diagnóstico registra se essa consulta foi tentada e o status
   dela, sem nenhum dado pessoal. Se a resposta vier sem o endereço
   do perfil, a extensão lê o endereço canônico da própria resposta
-  (com teto de tamanho, descartando o resto) — nenhuma consulta
-  extra. A leitura da Rede começa do topo da
+  (com teto de tamanho, descartando o resto). Se ainda assim não
+  identificar você, ela faz uma segunda consulta de identidade à
+  sua própria sessão (o mesmo tipo de consulta interna que a
+  página já faz), também uma vez por sessão, contando no mesmo
+  teto, com o corpo lido sob teto e descartado — nada sai do seu
+  navegador e nenhum dado pessoal entra no diagnóstico, que
+  registra só se cada consulta foi tentada, o status dela e se as
+  fontes estavam presentes. A leitura da Rede começa do topo da
   lista, para a cobertura não depender de onde a página estava
   rolada, e o resultado parcial diz o motivo em linguagem simples
   (lista que parou de carregar, limite de segurança ou busca que

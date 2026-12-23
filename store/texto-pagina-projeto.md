@@ -25,7 +25,9 @@ LinkedIn só complementa quando a página rende pouco e, se falhar, a
 varredura conclui com a leitura da página. Pausas entre páginas e teto
 de consultas por minuto para proteger sua conta. Uma vez por sessão do
 painel, ela pergunta ao LinkedIn quem é você (o endereço `/in/me` do
-navegador), para você não aparecer como lead de si mesmo.
+navegador), para você não aparecer como lead de si mesmo; se isso não
+identificar você, ela faz mais uma consulta de identidade à sua
+própria sessão, contando no mesmo teto e sem nada sair do navegador.
 
 - Instalar: https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml
 - Código-fonte: https://github.com/sr00t3d/linkedin-network-search
@@ -52,7 +54,9 @@ or connection requests on your behalf; it reads only what your signed-in
 session can already see, with pauses between pages and a per-minute
 request cap to protect your account. Once per panel session it asks
 LinkedIn who you are (your browser's `/in/me` address), so you never
-show up as your own lead.
+show up as your own lead; if that does not identify you, it makes one
+more identity request to your own session, counting in the same cap,
+with nothing leaving your browser.
 
 - Install: https://chromewebstore.google.com/detail/linkedin-networking-searc/blmbbckkbmapidbgapalcgkcmdiblbml
 - Source code: https://github.com/sr00t3d/linkedin-network-search

@@ -77,7 +77,18 @@
     ownerIdentifier: "",
     ownerSource: "",
     ownerMeResolver: null,
-    scanMeta: { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "", ownerMeAttempted: false, ownerMeStatus: 0, ownerMeFinalPath: "" },
+    scanMeta: {
+      knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null,
+      ownerIdentified: false, ownerSource: "", ownerConflict: false,
+      ownerMeAttempted: false, ownerMeStatus: 0, ownerMeFinalPath: "",
+      ownerMeBodyRead: false, ownerMeBodyBytes: 0, ownerMeBodyCapHit: false,
+      ownerMeHasCanonical: false, ownerMeHasOg: false, ownerMeHasViewer: false,
+      ownerMeConflict: false,
+      ownerVoyagerMeAttempted: false, ownerVoyagerMeStatus: 0,
+      ownerVoyagerMeSkipReason: "", ownerVoyagerMeHasPublicIdentifier: false,
+      ownerVoyagerMeJsonOk: "", ownerVoyagerMeBodyBytes: 0,
+      ownerVoyagerMeBodyCapHit: false, ownerVoyagerMeConflict: false,
+    },
   };
   const scrollLockState = {
     locked: false,
@@ -304,6 +315,22 @@
         ownerMeAttempted: state.scanMeta.ownerMeAttempted,
         ownerMeStatus: state.scanMeta.ownerMeStatus,
         ownerMeFinalPath: state.scanMeta.ownerMeFinalPath,
+        ownerMeBodyRead: state.scanMeta.ownerMeBodyRead,
+        ownerMeBodyBytes: state.scanMeta.ownerMeBodyBytes,
+        ownerMeBodyCapHit: state.scanMeta.ownerMeBodyCapHit,
+        ownerMeHasCanonical: state.scanMeta.ownerMeHasCanonical,
+        ownerMeHasOg: state.scanMeta.ownerMeHasOg,
+        ownerMeHasViewer: state.scanMeta.ownerMeHasViewer,
+        ownerMeConflict: state.scanMeta.ownerMeConflict,
+        ownerVoyagerMeAttempted: state.scanMeta.ownerVoyagerMeAttempted,
+        ownerVoyagerMeStatus: state.scanMeta.ownerVoyagerMeStatus,
+        ownerVoyagerMeSkipReason: state.scanMeta.ownerVoyagerMeSkipReason,
+        ownerVoyagerMeHasPublicIdentifier: state.scanMeta.ownerVoyagerMeHasPublicIdentifier,
+        ownerVoyagerMeJsonOk: state.scanMeta.ownerVoyagerMeJsonOk,
+        ownerVoyagerMeBodyBytes: state.scanMeta.ownerVoyagerMeBodyBytes,
+        ownerVoyagerMeBodyCapHit: state.scanMeta.ownerVoyagerMeBodyCapHit,
+        ownerVoyagerMeConflict: state.scanMeta.ownerVoyagerMeConflict,
+        ownerConflict: state.scanMeta.ownerConflict,
         lastError: state.lastError,
         at: new Date().toISOString(),
       })
@@ -377,7 +404,11 @@
    * do painel (cache em memória, slug nunca persistido), seguindo o
    * redirecionamento; se responder 200 sem slug na URL final, lê
    * o canonical/og:url/viewer da própria resposta (com teto) e
-   * descarta o corpo. Conta no teto de
+   * descarta o corpo. Se ainda assim não identificar (caso real de
+   * 22/12/2026), uma segunda consulta de identidade à própria
+   * sessão (voyager/api/me, CSRF da página) lê o publicIdentifier
+   * do miniProfile/viewer — também uma vez por sessão, corpo com
+   * teto e descartado. As duas contam no teto de
    * 20 consultas/min, respeita o Parar e 401/403/429 param as
    * consultas diretas da sessão. Falha é invisível e cai para as
    * fontes da página; sem nenhuma, ninguém é excluído por chute.
@@ -386,15 +417,16 @@
    */
   async function resolveOwnerIdentifierForScan() {
     try {
-      if (Shared?.createInMeOwnerResolver) {
+      if (Shared?.createOwnerResolver) {
         if (!state.ownerMeResolver) {
-          state.ownerMeResolver = Shared.createInMeOwnerResolver({
+          state.ownerMeResolver = Shared.createOwnerResolver({
             fetchFn: (...args) => fetch(...args),
             beforeRequest: throttleRequest,
             isBlocked: () => state.voyagerBlocked,
             onBlocked: () => {
               state.voyagerBlocked = true;
             },
+            csrfToken: () => getCsrfToken(),
           });
         }
         const me = await state.ownerMeResolver.resolve(state.scanAbortController?.signal);
@@ -403,6 +435,23 @@
         state.scanMeta.ownerMeFinalPath = Shared.sanitizeMeFinalPath
           ? Shared.sanitizeMeFinalPath(me?.finalPath || "")
           : "";
+        state.scanMeta.ownerMeBodyRead = Boolean(me?.bodyRead);
+        state.scanMeta.ownerMeBodyBytes = Number(me?.bodyBytes) || 0;
+        state.scanMeta.ownerMeBodyCapHit = Boolean(me?.bodyCapHit);
+        state.scanMeta.ownerMeHasCanonical = Boolean(me?.hasCanonical);
+        state.scanMeta.ownerMeHasOg = Boolean(me?.hasOg);
+        state.scanMeta.ownerMeHasViewer = Boolean(me?.hasViewer);
+        state.scanMeta.ownerMeConflict = Boolean(me?.meConflict);
+        const voyager = me?.voyagerMe || {};
+        state.scanMeta.ownerVoyagerMeAttempted = Boolean(voyager.attempted);
+        state.scanMeta.ownerVoyagerMeStatus = Number(voyager.status) || 0;
+        state.scanMeta.ownerVoyagerMeSkipReason = voyager.skipReason || "";
+        state.scanMeta.ownerVoyagerMeHasPublicIdentifier = Boolean(voyager.hasPublicIdentifier);
+        state.scanMeta.ownerVoyagerMeJsonOk = voyager.jsonOk || "";
+        state.scanMeta.ownerVoyagerMeBodyBytes = Number(voyager.bodyBytes) || 0;
+        state.scanMeta.ownerVoyagerMeBodyCapHit = Boolean(voyager.bodyCapHit);
+        state.scanMeta.ownerVoyagerMeConflict = Boolean(voyager.conflict);
+        state.scanMeta.ownerConflict = Boolean(me?.conflict);
         if (me?.identifier) {
           state.ownerIdentifier = me.identifier;
           state.ownerSource = me.source || "in-me";
@@ -414,7 +463,15 @@
     } catch (_) {
       // Falha invisível: as fontes da página decidem abaixo.
     }
-    return detectOwnerIdentifier();
+    const fromPage = detectOwnerIdentifier();
+    if (!fromPage && !state.scanMeta.ownerSource) {
+      // Sub-fonte final explícita no diagnóstico: nenhuma.
+      state.scanMeta.ownerSource = "nenhuma";
+    }
+    if (state.ownerSource === "conflict") {
+      state.scanMeta.ownerConflict = true;
+    }
+    return fromPage;
   }
 
 
@@ -2465,7 +2522,18 @@
 
     state.truncationNotice = "";
     state.lastError = "";
-    state.scanMeta = { knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null, ownerIdentified: false, ownerSource: "", ownerMeAttempted: false, ownerMeStatus: 0, ownerMeFinalPath: "" };
+    state.scanMeta = {
+      knownTotal: 0, knownTotalIsFloor: false, endReason: "", completeness: null,
+      ownerIdentified: false, ownerSource: "", ownerConflict: false,
+      ownerMeAttempted: false, ownerMeStatus: 0, ownerMeFinalPath: "",
+      ownerMeBodyRead: false, ownerMeBodyBytes: 0, ownerMeBodyCapHit: false,
+      ownerMeHasCanonical: false, ownerMeHasOg: false, ownerMeHasViewer: false,
+      ownerMeConflict: false,
+      ownerVoyagerMeAttempted: false, ownerVoyagerMeStatus: 0,
+      ownerVoyagerMeSkipReason: "", ownerVoyagerMeHasPublicIdentifier: false,
+      ownerVoyagerMeJsonOk: "", ownerVoyagerMeBodyBytes: 0,
+      ownerVoyagerMeBodyCapHit: false, ownerVoyagerMeConflict: false,
+    };
     if (state.sourceMode === "network") {
       const known = readKnownListTotal();
       if (known) {
@@ -3896,6 +3964,9 @@
       `completude: ${state.scanMeta.completeness?.reason || "(nenhuma)"}`,
       `dono identificado: ${state.scanMeta.ownerIdentified ? "sim" : "nao"}${state.scanMeta.ownerSource ? ` (fonte: ${state.scanMeta.ownerSource})` : ""}`,
       `consulta /in/me: ${state.scanMeta.ownerMeAttempted ? `tentada (HTTP ${state.scanMeta.ownerMeStatus || "sem resposta"}${state.scanMeta.ownerMeFinalPath ? `, caminho final ${state.scanMeta.ownerMeFinalPath}` : ""})` : "nao tentada"}`,
+      `corpo /in/me: ${state.scanMeta.ownerMeBodyRead ? `${state.scanMeta.ownerMeBodyBytes} bytes lidos, teto atingido ${state.scanMeta.ownerMeBodyCapHit ? "sim" : "nao"}, canonical ${state.scanMeta.ownerMeHasCanonical ? "sim" : "nao"}, og ${state.scanMeta.ownerMeHasOg ? "sim" : "nao"}, viewer ${state.scanMeta.ownerMeHasViewer ? "sim" : "nao"}, conflito ${state.scanMeta.ownerMeConflict ? "sim" : "nao"}` : "nao lido"}`,
+      `consulta voyager/api/me: ${state.scanMeta.ownerVoyagerMeAttempted ? `tentada (HTTP ${state.scanMeta.ownerVoyagerMeStatus || "sem resposta"}, publicIdentifier presente ${state.scanMeta.ownerVoyagerMeHasPublicIdentifier ? "sim" : "nao"}, json legivel ${state.scanMeta.ownerVoyagerMeJsonOk || "nao avaliado"}, corpo ${state.scanMeta.ownerVoyagerMeBodyBytes} bytes, teto atingido ${state.scanMeta.ownerVoyagerMeBodyCapHit ? "sim" : "nao"}, conflito ${state.scanMeta.ownerVoyagerMeConflict ? "sim" : "nao"})` : `nao tentada${state.scanMeta.ownerVoyagerMeSkipReason ? ` (${state.scanMeta.ownerVoyagerMeSkipReason})` : ""}`}`,
+      `dono conflito: ${state.scanMeta.ownerConflict ? "sim" : "nao"}`,
       `ultimo erro: ${(Shared ? Shared.sanitizeDiagnosticText(state.lastError) : state.lastError) || "(nenhum)"}`,
       `aviso: ${state.truncationNotice || "(nenhum)"}`,
       `navegador: ${navigator.userAgent}`,

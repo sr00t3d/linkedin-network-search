@@ -42,9 +42,10 @@ Limites honestos, de propósito:
   consultas por minuto o tempo todo. Uma vez por sessão do painel, ela
   também pergunta ao LinkedIn quem é você (o mesmo endereço `/in/me`
   que o navegador usa), para você não aparecer como lead de si mesmo;
-  essa consulta conta no mesmo teto, a resposta nunca sai do seu
-  navegador e o seu endereço de perfil fica só na memória enquanto o
-  painel está aberto.
+  se isso não identificar você, ela faz mais uma consulta de identidade
+  à sua própria sessão. As duas contam no mesmo teto, as respostas
+  nunca saem do seu navegador e o seu endereço de perfil fica só na
+  memória enquanto o painel está aberto.
 - Uma varredura lê até 1.000 perfis (Rede) ou 12–14 páginas de
   resultado (Mercado) e avisa claramente quando o resultado é
   parcial — no teto ou quando a lista para de carregar antes de

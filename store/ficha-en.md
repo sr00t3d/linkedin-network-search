@@ -44,8 +44,9 @@ too little — if it fails, the scan still finishes with the page reading.
 Pauses between pages and a cap of 20 requests per minute so your account
 is not overloaded. Once per panel session, the extension asks LinkedIn
 who you are (the same `/in/me` address your browser uses), so you never
-show up as your own lead; it counts in the same cap and nothing leaves
-your browser.
+show up as your own lead; if that does not identify you, it makes one
+more identity request to your own session. Both count in the same cap
+and nothing leaves your browser.
 One scan reads up to 1,000 profiles (Network) or 12–14 result pages
 (Market) and clearly says when the result is partial — at that cap, or
 when the list stops loading before covering the total the page shows. Results
