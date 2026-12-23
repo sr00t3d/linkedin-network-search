@@ -589,13 +589,13 @@
       const ariaLabel = readHtmlAttr(anchor.anchorHtml, "aria-label")
         || readHtmlAttr(text.slice(anchor.index, anchor.end), "aria-label");
       const name = pickDisplayName([
-        anchorLines.find((line) => line.length >= 2 && !CARD_NOISE_LINE.test(line) && !isSlugLikeName(line, anchor.identifier)) || "",
+        anchorLines.find((line) => line.length >= 2 && !CARD_NOISE_LINE.test(line) && !isPresenceStatusText(line) && !isSlugLikeName(line, anchor.identifier)) || "",
         alt,
         ariaLabel.replace(/^(ver|view|abrir|open)\s+/i, "").replace(/('s|’s)?\s+(perfil|profile)$/i, ""),
-        lines.find((line) => !isSlugLikeName(line, anchor.identifier)) || "",
+        lines.find((line) => !isPresenceStatusText(line) && !isSlugLikeName(line, anchor.identifier)) || "",
       ], anchor.identifier);
       const headline = lines
-        .filter((line) => line !== name && !CARD_NOISE_LINE.test(line) && !isSlugLikeName(line, anchor.identifier) && line.length >= 4)
+        .filter((line) => line !== name && !CARD_NOISE_LINE.test(line) && !isPresenceStatusText(line) && !isSlugLikeName(line, anchor.identifier) && line.length >= 4)
         .sort((a, b) => b.length - a.length)[0] || "";
       const affinity = calculateScore(headline, targetArea);
       if (affinity <= 0) {
@@ -717,6 +717,35 @@
   }
 
   /**
+   * Texto de presença do card ("O status está off-line", "Status is
+   * offline", "Está online", "El estado es en línea"...) nunca é nome
+   * de pessoa. Sem isto, a linha de presença do card vencia as fontes
+   * reais (aria-label, alt da foto, slug formatado).
+   */
+  function isPresenceStatusText(value) {
+    const text = normalizeForMatch(value)
+      .replace(/[:;]+/g, " ")
+      .replace(/[.!¡!¿?]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!text) {
+      return false;
+    }
+    const presence = "(?:off-?line|on-?line|en linea|ausente|away|ocupado|ocupada|busy|disponivel|disponible|available|invisivel|invisible|nao perturbe|do not disturb)";
+    if (new RegExp(`^${presence}$`).test(text)) {
+      return true;
+    }
+    if (new RegExp(`^(?:o |a |the |el |la )?(?:status|estado)(?: esta| is| es)? ${presence}$`).test(text)) {
+      return true;
+    }
+    if (new RegExp(`^(?:esta|is|es|estoy|i am|im) ${presence}$`).test(text)) {
+      return true;
+    }
+    // Forma longa qualquer citando status/estado + presença.
+    return /\b(?:status|estado)\b/.test(text) && new RegExp(`\b${presence}\b`).test(text);
+  }
+
+  /**
    * Nome que na verdade é o slug do perfil ("ana-exemplo",
    * "ana-exemplo-7a36751ba"): sem espaço, minúsculo, com hífen.
    * Não confundir com nome real de uma palavra ou com hífen e espaço.
@@ -765,7 +794,7 @@
       if (!text || text.length < 3 || text.length > 80 || text.includes("|")) {
         continue;
       }
-      if (isSlugLikeName(text, identifier)) {
+      if (isSlugLikeName(text, identifier) || isPresenceStatusText(text)) {
         continue;
       }
       if (/^(conectar|connect|mensagem|message|seguir|follow|seguindo|following|ver perfil|view profile)$/i.test(text)) {
@@ -2003,6 +2032,7 @@
     pickAvatarUrl,
     extractAvatarFromHtml,
     isSlugLikeName,
+    isPresenceStatusText,
     formatIdentifierAsName,
     pickDisplayName,
     shouldAutoScanOnReopen,

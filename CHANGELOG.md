@@ -100,6 +100,17 @@ Relançamento profissional: mesma ideia, acabamento de produto.
 - Botão de diagnóstico que copia um relatório sem dado de contato.
 - Pedido de avaliação uma única vez, após a primeira varredura
   concluída com resultado.
+- Painel compacto com a lista dominando: cabeçalho numa fileira,
+  contadores numa fileira só, progresso numa linha e filtros junto
+  da Ação hoje (que abre como painel flutuante). A lista de
+  resultados fica com o resto da tela e rola sozinha — várias
+  linhas visíveis de uma vez, inclusive em notebook baixo. O guia
+  de primeiro uso, dispensado com "Entendi", não volta a cada
+  recarregamento; quem já concluiu uma varredura também não o vê
+  de novo.
+- Texto de presença do card ("O status está off-line" e afins em
+  PT/EN/ES) nunca mais aparece como nome da pessoa: vale o nome
+  real do card ou, sem ele, o endereço do perfil formatado.
 
 ### Engenharia e presença
 

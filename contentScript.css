@@ -1057,3 +1057,239 @@ body.lns-page-scroll-locked {
     align-items: flex-start;
   }
 }
+
+/* 0.2.0 layout compacto: a lista é o produto e domina o painel.
+   Cabeçalho numa fileira, contadores numa fileira, progresso numa
+   linha, filtros e Ação hoje juntos; a lista fica com o resto da
+   viewport e rola sozinha. */
+.lns-modal {
+  width: min(1120px, calc(100vw - 16px));
+  height: calc(100dvh - 16px);
+  margin: 8px auto;
+  grid-template-rows: auto auto auto minmax(240px, 1fr);
+}
+
+.lns-header {
+  align-items: center;
+  padding: 6px 12px;
+}
+
+.lns-header-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-width: 0;
+}
+
+.lns-title {
+  font-size: 17px;
+}
+
+.lns-subtitle,
+.lns-dev-credit {
+  margin: 0;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.lns-dev-links {
+  margin-top: 0;
+  flex-wrap: nowrap;
+}
+
+.lns-dev-link {
+  height: 22px;
+}
+
+.lns-close {
+  width: 28px;
+  height: 28px;
+  line-height: 28px;
+  flex: 0 0 28px;
+}
+
+.lns-toolbar {
+  gap: 4px;
+  padding: 5px 12px 4px;
+}
+
+.lns-query-hint {
+  margin: 0 2px;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.lns-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 12px;
+}
+
+.lns-banner {
+  margin-bottom: 0;
+  padding: 6px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.lns-kpi-row {
+  display: grid;
+  grid-template-columns: 5fr 4fr;
+  gap: 4px;
+}
+
+.lns-summary-grid,
+.lns-session-grid {
+  margin-bottom: 0;
+}
+
+.lns-kpi,
+.lns-session-grid .lns-kpi {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 5px;
+  min-height: 0;
+  padding: 2px 7px;
+  border-radius: 7px;
+}
+
+.lns-kpi span {
+  display: inline;
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lns-kpi strong {
+  display: inline;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.lns-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lns-progress-meta {
+  margin: 0;
+  flex: 0 0 auto;
+  max-width: 62%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lns-progress-track {
+  flex: 1 1 120px;
+  height: 6px;
+  margin-bottom: 0;
+}
+
+.lns-list-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lns-action-queue {
+  position: relative;
+  margin-top: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+
+.lns-action-queue[open] .lns-action-title {
+  margin-bottom: 0;
+}
+
+.lns-action-queue[open] .lns-action-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 9;
+  width: min(460px, calc(100vw - 48px));
+  max-height: 42dvh;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid #d5e0ef;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 14px 30px rgba(15, 23, 42, 0.2);
+}
+
+.lns-list {
+  min-height: 0;
+  padding: 6px 8px;
+}
+
+.lns-row {
+  padding: 4px 8px;
+}
+
+.lns-avatar-wrap,
+.lns-avatar,
+.lns-avatar-fallback {
+  width: 30px;
+  height: 30px;
+  flex-basis: 30px;
+}
+
+.lns-row-bottom {
+  margin-top: 3px;
+}
+
+.lns-btn-row {
+  min-height: 22px;
+}
+
+/* Notebook baixo (1366x768 e afins): encolhe o entorno, não a lista. */
+@media (max-height: 820px) {
+  .lns-title {
+    font-size: 15px;
+  }
+
+  .lns-subtitle {
+    font-size: 10px;
+  }
+
+  .lns-dev-credit {
+    display: none;
+  }
+
+  .lns-query-hint {
+    display: none;
+  }
+
+  .lns-banner {
+    font-size: 11px;
+    padding: 5px 9px;
+  }
+
+  .lns-kpi span {
+    font-size: 9px;
+  }
+
+  .lns-kpi strong {
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 900px) {
+  .lns-kpi-row {
+    grid-template-columns: 1fr;
+  }
+
+  .lns-subtitle {
+    white-space: normal;
+  }
+}

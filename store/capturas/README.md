@@ -21,11 +21,11 @@ Regerar (na raiz do repo):
 ```bash
 python3 -m http.server 8899 --bind 127.0.0.1 &
 brave --headless=new --disable-gpu --no-sandbox --hide-scrollbars \
-  --window-size=1280,800 --virtual-time-budget=8000 \
+  --window-size=1280,800 --virtual-time-budget=40000 \
   --screenshot=store/capturas/captura-pt-1280x800.png \
   "http://127.0.0.1:8899/store/capturas/harness.html?lang=pt"
 brave --headless=new --disable-gpu --no-sandbox --hide-scrollbars \
-  --window-size=1280,800 --virtual-time-budget=8000 \
+  --window-size=1280,800 --virtual-time-budget=40000 \
   --screenshot=store/capturas/captura-en-1280x800.png \
   "http://127.0.0.1:8899/store/capturas/harness.html?lang=en"
 ```

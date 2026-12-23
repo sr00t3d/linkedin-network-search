@@ -258,9 +258,12 @@
     if (prefs.sourceMode === "market" || prefs.sourceMode === "network") {
       state.sourceMode = prefs.sourceMode;
     }
-    state.onboardingDismissed = prefs.onboardingDismissed === true;
-    state.reviewDismissed = prefs.reviewDismissed === true;
     state.completedScans = Math.max(0, Number(prefs.completedScans) || 0);
+    // "Entendi" persiste; e quem já concluiu uma varredura não precisa
+    // do guia de novo a cada F5 — ele só volta se nunca foi dispensado
+    // nem houve varredura concluída.
+    state.onboardingDismissed = prefs.onboardingDismissed === true || state.completedScans > 0;
+    state.reviewDismissed = prefs.reviewDismissed === true;
   }
 
   async function saveUiPrefs() {
@@ -1558,7 +1561,7 @@
     const now = Date.now();
     if (retryAt > now) {
       const rawRetry = normalizeText(row?.name || "");
-      if (rawRetry && !hasMixedStylizedScripts(rawRetry) && !isOpaqueDisplayToken(rawRetry)) {
+      if (rawRetry && !(Shared && Shared.isPresenceStatusText(rawRetry)) && !hasMixedStylizedScripts(rawRetry) && !isOpaqueDisplayToken(rawRetry)) {
         return rawRetry;
       }
       const fromSlugRetry = getNameFromProfileUrl(row?.profileUrl || "");
@@ -1577,7 +1580,7 @@
       delete state.queueNamePendingSince[rowKey];
     }
     const raw = normalizeText(row?.name || "");
-    if (raw && Shared && Shared.isSlugLikeName(raw, row?.publicIdentifier || row?.sourceIdentifier || "")) {
+    if (raw && Shared && (Shared.isPresenceStatusText(raw) || Shared.isSlugLikeName(raw, row?.publicIdentifier || row?.sourceIdentifier || ""))) {
       return Shared.pickDisplayName([], row?.publicIdentifier || row?.sourceIdentifier || raw);
     }
     if (raw && !hasMixedStylizedScripts(raw) && !isOpaqueDisplayToken(raw)) {
@@ -2800,6 +2803,10 @@
       state.hasScanned = outcome.hasResult || state.hasScanned;
       if (outcome.completed && state.matches.length > 0) {
         state.completedScans += 1;
+        if (!state.onboardingDismissed) {
+          state.onboardingDismissed = true;
+          updateOnboarding();
+        }
         saveUiPrefs().catch(() => {});
       }
 
@@ -4221,7 +4228,7 @@
     overlay.innerHTML = `
       <div class="lns-modal" role="dialog" aria-modal="true" aria-label="${t("LinkedIn Networking Search", "LinkedIn Networking Search")}">
         <header class="lns-header">
-          <div>
+          <div class="lns-header-main">
             <h1 class="lns-title">${t("LinkedIn Networking Search", "LinkedIn Networking Search")}</h1>
             <p class="lns-subtitle">${t("Scanner de conexões por palavra-chave na headline.", "Keyword headline networking scanner.")} <span class="lns-version-badge">${t("Versão", "Version")} ${APP_VERSION}</span></p>
             <p class="lns-dev-credit">${t("Desenvolvido por perciocastelo", "Developed by perciocastelo")}</p>
@@ -4267,9 +4274,9 @@
                 <button id="lns-backup-import" class="lns-btn" type="button">${t("Importar backup", "Import backup")}</button>
                 <input id="lns-backup-file" type="file" accept="application/json,.json" hidden />
                 <button id="lns-diagnostic" class="lns-btn" type="button">${t("Copiar diagnóstico", "Copy diagnostics")}</button>
+                <button id="lns-highlight-btn" class="lns-btn" type="button" disabled>${t("Destaque off", "Highlight off")}</button>
               </div>
             </details>
-            <button id="lns-highlight-btn" class="lns-btn" type="button" disabled>${t("Destaque off", "Highlight off")}</button>
           </div>
           <p class="lns-query-hint">${t("Vírgula separa alternativas (OU). Use -termo para excluir. Ex.: devops, sre -junior", "Comma separates alternatives (OR). Use -term to exclude. E.g., devops, sre -junior")}</p>
         </section>
@@ -4278,7 +4285,7 @@
           <div id="lns-onboarding" class="lns-banner" hidden>
             <div class="lns-banner-text">
               <strong>${t("Como usar", "How to use")}</strong>
-              <span>${t("1) Escolha Rede (suas conexões) ou Mercado (busca de pessoas). 2) Digite o nicho, ex.: devops, sre -junior. 3) Clique em Buscar: os resultados aparecem conforme leio, e você pode parar quando quiser e ficar com o que já apareceu. Organize com status, nota e exportação. Tudo fica só no seu navegador. Uso responsável: varra de vez em quando, sem emendar varreduras; se o LinkedIn mostrar aviso, captcha ou limite, pare e não repita no mesmo dia. Mercado com moderação. Depois de varredura grande, a extensão espera 15 min antes da próxima.", "1) Pick Network (your connections) or Market (people search). 2) Type the niche, e.g., devops, sre -junior. 3) Click Search: results appear as I read, and you can stop whenever you like and keep what already showed up. Organize with status, notes, and export. Everything stays in your browser. Responsible use: scan now and then, without chaining scans; if LinkedIn shows a warning, captcha, or limit, stop and do not repeat that day. Use Market in moderation. After a large scan, the extension waits 15 min before the next one.")}</span>
+              <span>${t("Escolha Rede ou Mercado, digite o nicho (ex.: devops, sre -junior) e clique em Buscar — os resultados aparecem conforme leio e dá para parar mantendo o parcial. Tudo fica só no seu navegador. Uso responsável: varra de vez em quando, sem emendar; se o LinkedIn mostrar aviso, captcha ou limite, pare e não repita no mesmo dia. Depois de varredura grande, espera de 15 min.", "Pick Network or Market, type the niche (e.g., devops, sre -junior), and click Search — results appear as I read and you can stop keeping the partial. Everything stays in your browser. Responsible use: scan now and then, without chaining; if LinkedIn shows a warning, captcha, or limit, stop and do not repeat that day. After a large scan, a 15 min wait applies.")}</span>
             </div>
             <button id="lns-onboarding-dismiss" class="lns-btn" type="button">${t("Entendi", "Got it")}</button>
           </div>
@@ -4296,6 +4303,7 @@
               <button id="lns-review-dismiss" class="lns-btn" type="button">${t("Agora não", "Not now")}</button>
             </div>
           </div>
+          <div class="lns-kpi-row">
           <div class="lns-summary-grid">
             <div class="lns-kpi"><span>${t("Matches", "Matches")}</span><strong id="lns-kpi-matches">0</strong></div>
             <div class="lns-kpi"><span>${t("Escaneados", "Scanned")}</span><strong id="lns-kpi-scanned">0</strong></div>
@@ -4309,12 +4317,16 @@
             <div class="lns-kpi"><span>${t("Tempo médio", "Avg time")}</span><strong id="lns-kpi-session-avg">0s</strong></div>
             <div class="lns-kpi"><span>${t("Taxa de match", "Match rate")}</span><strong id="lns-kpi-session-rate">0%</strong></div>
           </div>
+          </div>
+          <div class="lns-progress-row">
           <div class="lns-progress-meta">
             <span id="lns-progress-text">${t("Páginas lidas", "Pages read")}: 0 | ${t("Perfis processados", "Profiles processed")}: 0</span>
           </div>
           <div class="lns-progress-track" aria-hidden="true">
             <div id="lns-progress-fill" class="lns-progress-fill"></div>
           </div>
+          </div>
+          <div class="lns-list-controls">
           <div class="lns-tabs">
             <div class="lns-tabs-filters">
               <button class="lns-tab is-active" type="button" data-filter="all">${t("Todos", "All")}</button>
@@ -4330,6 +4342,7 @@
             <summary class="lns-action-title">${t("Ação hoje", "Today action")} <span id="lns-action-queue-count">0</span></summary>
             <div id="lns-action-queue-list" class="lns-action-list"></div>
           </details>
+          </div>
         </section>
 
         <section id="lns-list" class="lns-list"></section>
