@@ -20,6 +20,8 @@
   const params = new URLSearchParams(location.search);
   history.replaceState({}, "", "/mynetwork/network-manager/people-follow/followers/");
   const lang = params.get("lang") === "en" ? "en" : "pt";
+  const showOnboarding = params.get("onboarding") === "1";
+  const emptyState = params.get("empty") === "1";
 
   Object.defineProperty(document, "cookie", {
     get: () => 'JSESSIONID="fixture-token"',
@@ -29,9 +31,9 @@
     targetArea: "devops, sre -junior",
     lang,
     sourceMode: "network",
-    onboardingDismissed: true,
+    onboardingDismissed: !showOnboarding,
     reviewDismissed: true,
-    completedScans: 3,
+    completedScans: showOnboarding ? 0 : 3,
   };
   window.__lnsChromeStub = {
     runtime: {
@@ -99,9 +101,44 @@
       .then((r) => r.text())
       .then((code) => {
         new Function("chrome", code)(window.__lnsChromeStub);
-        setTimeout(() => {
-          document.querySelector("#lns-search-btn")?.click();
-        }, 350);
+        if (!emptyState) {
+          setTimeout(() => {
+            document.querySelector("#lns-search-btn")?.click();
+          }, 350);
+        }
+        if (params.get("measure") === "1") {
+          setTimeout(() => {
+            const rect = (sel) => {
+              const el = document.querySelector(sel);
+              if (!el || el.hidden) return null;
+              const r = el.getBoundingClientRect();
+              return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+            };
+            const list = document.querySelector("#lns-list");
+            const listRect = list?.getBoundingClientRect();
+            const rows = [...document.querySelectorAll(".lns-row")];
+            const visibleRows = rows.filter((row) => {
+              const r = row.getBoundingClientRect();
+              return listRect && r.top >= listRect.top - 1 && r.bottom <= listRect.bottom + 1;
+            }).length;
+            const header = rect(".lns-header");
+            const toolbar = rect(".lns-toolbar");
+            const summary = rect(".lns-summary");
+            const pre = document.createElement("pre");
+            pre.id = "lns-measure";
+            pre.textContent = JSON.stringify({
+              viewport: [innerWidth, innerHeight],
+              header, toolbar, summary, list: rect("#lns-list"),
+              chromeAboveList: header && toolbar && summary ? header.h + toolbar.h + summary.h : null,
+              rows: rows.length, visibleRows,
+              savedRow: rect(".lns-saved-row"),
+              listControls: rect(".lns-list-controls"),
+              onboarding: rect("#lns-onboarding"),
+              empty: rect(".lns-empty"),
+            });
+            document.body.appendChild(pre);
+          }, emptyState ? 900 : 45000);
+        }
       });
   </script>
 </body>

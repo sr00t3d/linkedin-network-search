@@ -1311,3 +1311,160 @@ body.lns-page-scroll-locked {
   .lns-saved-row .lns-btn { min-height: 22px; font-size: 11px; }
 }
 .lns-row-top { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+
+/* 0.3.0 layout fix (print do Percio, 22/12/2026): grade previsível.
+   Busca numa linha, buscas salvas numa linha própria alinhada,
+   filtros numa linha só, onboarding compacto, vazio proporcional.
+   A lista continua com o resto da viewport e rola sozinha. */
+.lns-toolbar {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.lns-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.lns-search-container {
+  flex: 1 1 460px;
+  min-width: 0;
+}
+
+.lns-saved-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  margin-top: 0;
+  min-width: 0;
+}
+
+.lns-saved-row .lns-lang-select {
+  flex: 0 1 200px;
+  min-width: 130px;
+  max-width: 200px;
+}
+
+.lns-saved-row .lns-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.lns-toolbar .lns-query-hint {
+  margin: 0 2px;
+  text-align: left;
+}
+
+/* Filtros: Todos/Alta/Média + tags + ordenação à esquerda,
+   Ação hoje à direita, tudo numa linha; lote abre linha própria. */
+.lns-list-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.lns-tabs {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.lns-tabs-filters,
+.lns-sort {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
+}
+
+.lns-tag-filter {
+  flex: 0 1 180px;
+  min-width: 120px;
+  max-width: 180px;
+}
+
+.lns-action-queue {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+}
+
+.lns-action-title {
+  white-space: nowrap;
+}
+
+.lns-bulk-bar {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  width: auto;
+}
+
+/* Onboarding compacto: título na mesma linha do texto. */
+#lns-onboarding .lns-banner-text {
+  display: block;
+}
+
+#lns-onboarding .lns-banner-text strong {
+  margin-right: 4px;
+}
+
+/* Estado vazio proporcional e centrado na área da lista,
+   sem bloco gigante nem rodapé morto. */
+.lns-empty {
+  align-self: center;
+  margin: auto 0;
+  width: min(620px, 100%);
+  min-height: 0;
+  padding: 18px 20px;
+  gap: 5px;
+}
+
+.lns-empty-ico {
+  width: 28px;
+  height: 28px;
+}
+
+.lns-empty-title {
+  font-size: 15px;
+}
+
+.lns-empty-subtitle {
+  font-size: 12px;
+}
+
+/* Quebra graciosa e alinhada em telas estreitas. */
+@media (max-width: 900px) {
+  .lns-saved-row {
+    flex-wrap: wrap;
+  }
+
+  .lns-tabs {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 640px) {
+  .lns-list-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lns-action-queue {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: start;
+  }
+
+  .lns-bulk-bar {
+    grid-row: 3;
+  }
+}

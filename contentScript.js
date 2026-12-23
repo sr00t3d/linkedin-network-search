@@ -4434,6 +4434,7 @@
               </select>
             </label>
           </div>
+          <div class="lns-search-row">
           <div class="lns-search-container">
             <input type="text" id="lns-area-input" placeholder="${t("Ex.: devops, sre -junior", "E.g., devops, sre -junior")}" />
             <button id="lns-search-btn" class="lns-btn lns-btn-primary" type="button">${t("Buscar Network", "Search Network")}</button>
@@ -4456,20 +4457,21 @@
               </div>
             </details>
           </div>
-          <p class="lns-query-hint">${t("Vírgula separa alternativas (OU). Use -termo para excluir. Ex.: devops, sre -junior", "Comma separates alternatives (OR). Use -term to exclude. E.g., devops, sre -junior")}</p>
           <div class="lns-saved-row">
             <select id="lns-saved-search" class="lns-lang-select" aria-label="${t("Buscas salvas", "Saved searches")}"></select>
             <button id="lns-saved-run" class="lns-btn" type="button">${t("Executar", "Run")}</button>
             <button id="lns-saved-save" class="lns-btn" type="button">${t("Salvar busca atual", "Save current search")}</button>
             <button id="lns-saved-delete" class="lns-btn" type="button">${t("Excluir", "Delete")}</button>
           </div>
+          </div>
+          <p class="lns-query-hint">${t("Vírgula = OU · -termo exclui · ex.: devops, sre -junior", "Comma = OR · -term excludes · e.g., devops, sre -junior")}</p>
         </section>
 
         <section class="lns-summary">
           <div id="lns-onboarding" class="lns-banner" hidden>
             <div class="lns-banner-text">
-              <strong>${t("Como usar", "How to use")}</strong>
-              <span>${t("Escolha Rede ou Mercado, digite o nicho (ex.: devops, sre -junior) e clique em Buscar — os resultados aparecem conforme leio e dá para parar mantendo o parcial. Tudo fica só no seu navegador. Uso responsável: varra de vez em quando, sem emendar; se o LinkedIn mostrar aviso, captcha ou limite, pare e não repita no mesmo dia. Depois de varredura grande, espera de 15 min.", "Pick Network or Market, type the niche (e.g., devops, sre -junior), and click Search — results appear as I read and you can stop keeping the partial. Everything stays in your browser. Responsible use: scan now and then, without chaining; if LinkedIn shows a warning, captcha, or limit, stop and do not repeat that day. After a large scan, a 15 min wait applies.")}</span>
+              <strong>${t("Como usar:", "How to use:")}</strong>
+              <span>${t("Rede ou Mercado, digite o nicho e Buscar — resultados conforme leio, Parar mantém o parcial, tudo local. Uso responsável: sem emendar varreduras; aviso, captcha ou limite = pare e não repita hoje; varredura grande pede 15 min de espera.", "Network or Market, type the niche and Search — results as I read, Stop keeps the partial, everything local. Responsible use: no chaining scans; warning, captcha, or limit = stop and do not repeat today; a large scan asks for a 15 min wait.")}</span>
             </div>
             <button id="lns-onboarding-dismiss" class="lns-btn" type="button">${t("Entendi", "Got it")}</button>
           </div>
@@ -4517,10 +4519,10 @@
               <button class="lns-tab" type="button" data-filter="high">${t("Alta (90+)", "High (90+)")}</button>
               <button class="lns-tab" type="button" data-filter="medium">${t("Média (60-89)", "Medium (60-89)")}</button>
             </div>
+            <select id="lns-tag-filter" class="lns-lang-select lns-tag-filter" aria-label="${t("Filtrar por tag", "Filter by tag")}"></select>
             <div class="lns-sort">
               <button id="lns-sort-affinity" class="lns-tab lns-tab-sort is-active" type="button">${t("Afinidade", "Affinity")} ↓</button>
               <button id="lns-sort-name" class="lns-tab lns-tab-sort" type="button">${t("Nome", "Name")}</button>
-              <select id="lns-tag-filter" class="lns-lang-select" aria-label="${t("Filtrar por tag", "Filter by tag")}"></select>
             </div>
           </div>
           <div id="lns-bulk-bar" class="lns-bulk-bar" hidden>
