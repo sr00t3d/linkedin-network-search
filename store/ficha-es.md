@@ -25,7 +25,14 @@ Lo que obtienes:
   tras perfil.
 - **Busca a tu manera**: la coma separa alternativas (O) y `-término`
   excluye a quien no encaja, como junior, pasante o cualquier palabra.
-- **Un mini-CRM en el panel**: estado por contacto (Nuevo, Contactado,
+- **Un mini-CRM en el panel**: **etiquetas de colores con filtro**,
+  **recordatorios de seguimiento con fecha** en la fila de acción de
+  hoy por vencimiento (vencidos primero), **acciones en lote locales**,
+  **búsquedas guardadas** de ejecución manual, importación del
+  **Connections.csv oficial** de LinkedIn (nombre, URL y fecha; el
+  archivo no trae correo, empresa ni cargo) y marcas de **nuevos /
+  cambio de titular** desde el último escaneo de la misma búsqueda.
+  Estado por contacto (Nuevo, Contactado,
   Follow-up, Calificado), notas personales y una fila de acción de hoy
   con quién merece atención.
 - **Exportación** en CSV y JSON, copia de enlaces de perfil y respaldo
@@ -105,6 +112,14 @@ cargo, con estado, notas y exportación, todo localmente en el navegador.
   los perfiles visibles en la sesión del usuario, estados y notas que
   él mismo escribe.
 - Venta o uso compartido de datos: ninguno.
+
+## Novedades de la versión 0.3.0 (texto para la tienda)
+
+Organización local: etiquetas de colores con filtro, recordatorios
+con fecha en la fila de hoy (vencidos primero), búsquedas guardadas
+manuales, acciones en lote locales, importación del Connections.csv
+oficial y marcas de nuevos/cambio de titular. Todo en tu navegador,
+sin acción en tu cuenta.
 
 ## Novedades de la versión 0.2.0 (texto para la tienda)
 

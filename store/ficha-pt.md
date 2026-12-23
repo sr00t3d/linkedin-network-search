@@ -6,7 +6,7 @@ LinkedIn Networking Search — triagem
 
 ## Resumo (máx. 132 caracteres)
 
-Ache conexões pelo cargo, organize com status e notas. Grátis, sem assinatura, sem senha e 100% local no seu navegador.
+Ache conexões pelo cargo, organize com tags, status e lembretes. Grátis, sem assinatura, sem senha e 100% local.
 
 ## Descrição longa
 
@@ -24,12 +24,21 @@ O que você ganha:
 - **Busca do seu jeito**: vírgula separa alternativas (OU) e `-termo`
   exclui quem não interessa, como júnior, estágio ou qualquer palavra.
 - **Mini-CRM no painel**: status por contato (Novo, Contatado, Follow-up,
-  Qualificado), nota pessoal e fila "Ação hoje" com quem merece atenção.
-- **Exportação** em CSV e JSON, cópia de links e backup de status/notas
-  em arquivo, para restaurar em outro computador.
+  Qualificado), nota pessoal, **tags coloridas com filtro**, **lembrete
+  de follow-up com data** alimentando a fila "Ação hoje" por vencimento
+  (vencidos primeiro) e **ações em lote locais** (status/tag/exportar
+  selecionados — organização no seu navegador, nada na sua conta).
+- **Buscas salvas** com nome, executadas com um clique manual.
+- **Importação do Connections.csv oficial** do LinkedIn para enriquecer
+  o mini-CRM sem varrer nada (nome, URL e data de conexão; o arquivo
+  oficial não traz e-mail, empresa nem cargo).
+- **Novos e mudaram**: a mesma busca executada de novo marca quem é
+  novo e quem mudou de headline desde a última varredura.
+- **Exportação** em CSV e JSON, cópia de links e backup completo
+  (status, notas, tags, lembretes, buscas salvas) em arquivo.
 - **Grátis, sem assinatura, sem senha e sem conta**: nada para assinar,
   nenhum perfil para criar.
-- **100% local**: pontuação, status e notas ficam só no seu navegador.
+- **100% local**: pontuação, status, notas, tags e lembretes ficam só no seu navegador.
   Nenhum dado é enviado para servidor nenhum — não existe servidor.
 - **Código aberto** (Apache-2.0): qualquer pessoa pode auditar o que a
   extensão faz.
@@ -71,13 +80,13 @@ Firefox: "Other" ou categoria de ferramentas, conforme o formulário).
 ## Propósito único (single purpose)
 
 Triar e organizar contatos do LinkedIn por palavra-chave no cargo,
-com status, notas e exportação, tudo localmente no navegador.
+com status, notas, tags, lembretes e exportação, tudo localmente.
 
 ## Justificativas de permissão
 
 - **scripting**: mostrar o painel da extensão sobre a página do LinkedIn
   quando o usuário clica no ícone. Sem isso não há interface.
-- **storage**: guardar localmente status, notas e preferências do usuário
+- **storage**: guardar localmente status, notas, tags, lembretes, buscas salvas e preferências
   (`chrome.storage.local`). Nada sai do navegador.
 - **host `https://www.linkedin.com/*`**: ler, na sessão do próprio
   usuário, as conexões e resultados de busca que ele já pode ver, e
@@ -94,8 +103,18 @@ com status, notas e exportação, tudo localmente no navegador.
 
 - Coleta de dados: **nenhuma**. Sem telemetria, sem analytics, sem servidor.
 - Dados pessoais tratados só localmente: nome/cargo/URL pública dos perfis
-  visíveis na sessão do usuário, status e notas que ele mesmo escreve.
+  visíveis na sessão do usuário e a organização (status, notas, tags,
+  lembretes) que ele mesmo escreve.
 - Venda ou compartilhamento de dados: nenhum.
+
+## Novidades da versão 0.3.0 (texto para a loja)
+
+Organização local: tags coloridas com filtro, lembrete de follow-up
+com data na fila Ação hoje (vencidos primeiro), buscas salvas com
+execução manual, ações em lote locais, importação do Connections.csv
+oficial (nome, URL e data — o arquivo não traz e-mail/empresa/cargo)
+e marcação de quem é novo ou mudou de headline desde a última
+varredura da mesma busca. Tudo no seu navegador, sem ação na conta.
 
 ## Novidades da versão 0.2.0 (texto para a loja)
 

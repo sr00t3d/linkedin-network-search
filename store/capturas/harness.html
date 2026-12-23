@@ -35,14 +35,14 @@
   };
   window.__lnsChromeStub = {
     runtime: {
-      getManifest: () => ({ version: "0.2.0" }),
+      getManifest: () => ({ version: "0.3.0" }),
       onMessage: { addListener: () => {} },
     },
     storage: {
       local: {
-        get: (keys, cb) => cb({ lns_ui_prefs_v1: prefs, lns_contact_meta_v1: {
-          "ana-exemplo": { status: "qualificado", note: lang === "en" ? "Talk on Tuesday" : "Falar na terça" },
-          "bruno-exemplo": { status: "contatado", note: "" },
+        get: (keys, cb) => cb({ lns_ui_prefs_v1: prefs, lns_saved_searches_v1: [{ name: "DevOps BR", query: "devops, sre -junior", mode: "network" }], lns_contact_meta_v1: {
+          "ana-exemplo": { status: "qualificado", note: lang === "en" ? "Talk on Tuesday" : "Falar na terça", tags: [lang === "en" ? "client" : "cliente", "devops"], reminder: new Date().toISOString().slice(0, 10) },
+          "bruno-exemplo": { status: "contatado", note: "", tags: ["sre"] },
         } }),
         set: (data, cb) => cb && cb(),
       },

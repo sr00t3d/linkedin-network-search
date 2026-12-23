@@ -89,3 +89,11 @@ npm run build     # dist/*.zip for Chrome/Edge and Firefox
 ## License
 
 Apache-2.0. Built by [Percio Castelo](https://perciocastelo.com.br).
+
+## What's new in 0.3.0
+
+Colored tags with filtering, follow-up reminders with dates in the
+"Today action" queue, saved searches (manual run), local bulk
+actions, official Connections.csv import (name, URL, connection
+date; the file has no email/company/title), and new/headline-changed
+marks since the last scan of the same search. All local.

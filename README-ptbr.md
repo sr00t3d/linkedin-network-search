@@ -91,3 +91,11 @@ npm run build     # dist/*.zip para Chrome/Edge e Firefox
 ## Licença
 
 Apache-2.0. Feito por [Percio Castelo](https://perciocastelo.com.br).
+
+## Novidades da 0.3.0
+
+Tags coloridas com filtro, lembrete de follow-up com data na fila
+"Ação hoje", buscas salvas (execução manual), ações em lote locais,
+importação do Connections.csv oficial (nome, URL e data de conexão;
+o arquivo não traz e-mail/empresa/cargo) e marcação de novos/mudou
+de headline desde a última varredura da mesma busca. Tudo local.

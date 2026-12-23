@@ -1,5 +1,37 @@
 # Changelog — LinkedIn Networking Search
 
+## Versão 0.3.0 (22 de dezembro de 2026)
+
+Organização local de verdade, sem nenhum toque novo na sua conta:
+nada de mensagem, convite ou ação em seu nome — só o mini-CRM
+ficou mais capaz, tudo guardado no seu navegador.
+
+- **Tags coloridas** por contato (até 8, cor estável por tag),
+  com filtro por tag na lista. Tags entram na exportação CSV/JSON
+  e no backup.
+- **Lembrete de follow-up com data**: o contato entra na fila
+  "Ação hoje" no vencimento — vencidos primeiro, depois os de
+  hoje. Sem notificação externa: a fila aparece ao abrir o painel.
+- **Buscas salvas**: salve nicho + modo com nome ("DevOps BR",
+  "cPanel") e execute com um clique. Execução continua manual,
+  sem agendamento e sem varredura automática.
+- **Ações em lote locais**: selecione vários resultados e aplique
+  status/tag de uma vez, ou exporte só os selecionados em CSV.
+  É organização local; nada é feito na sua conta do LinkedIn.
+- **Importação do Connections.csv oficial**: o arquivo que o
+  próprio LinkedIn entrega nas configurações enriquece o mini-CRM
+  (nome, URL e data de conexão), sem apagar status/notas/tags e
+  sem varrer nada. Ressalva honesta: o arquivo oficial não traz
+  e-mail, empresa nem cargo, então só isso é importado.
+- **Novos e mudaram desde a última varredura**: cada busca guarda
+  um retrato local dos matches; na próxima varredura da mesma
+  busca, quem é novo e quem mudou de headline vem marcado na
+  lista. Quem sumiu não é anunciado, porque resultado parcial
+  não prova saída.
+- Backup agora é versão 2 (status, notas, tags, lembretes e
+  buscas salvas); backup da 0.2.0 continua importável, e seus
+  status/notas existentes são preservados na atualização.
+
 ## Versão 0.2.0 (20 de dezembro de 2026)
 
 Relançamento profissional: mesma ideia, acabamento de produto.

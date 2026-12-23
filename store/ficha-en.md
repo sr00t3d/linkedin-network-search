@@ -25,7 +25,15 @@ What you get:
   after profile.
 - **Search your way**: comma separates alternatives (OR) and `-term`
   excludes whoever does not fit, such as junior, intern, or any word.
-- **A mini-CRM in the panel**: status per contact (New, Contacted,
+- **A mini-CRM in the panel**: colored **tags with filtering**,
+  **follow-up reminders with dates** feeding the "Today action" queue
+  by due date (overdue first), **local bulk actions** (status/tag/
+  export selected — organization in your browser, nothing on your
+  account), **saved searches** run manually with one click, import of
+  LinkedIn's official **Connections.csv** (name, URL, connection date;
+  the official file has no email, company, or title), and **new /
+  headline-changed** marks since the last scan of the same search.
+  Status per contact (New, Contacted,
   Follow-up, Qualified), personal notes, and a "Today action" queue with
   who deserves attention.
 - **Export** to CSV and JSON, copy profile links, and back up statuses
@@ -100,6 +108,15 @@ notes, and export, all locally in the browser.
   profiles visible in the user's session, plus statuses and notes the
   user writes themselves.
 - Sale or sharing of data: none.
+
+## What's new in 0.3.0 (store text)
+
+Local organization: colored tags with filtering, follow-up reminders
+with dates in the Today action queue (overdue first), saved searches
+run manually, local bulk actions, official Connections.csv import
+(name, URL, and date — the file has no email/company/title), and
+new/headline-changed marks since the last scan of the same search.
+All in your browser, no action on your account.
 
 ## What's new in 0.2.0 (store text)
 
