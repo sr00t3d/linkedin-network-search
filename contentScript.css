@@ -1310,3 +1310,4 @@ body.lns-page-scroll-locked {
 @media (max-height: 820px) {
   .lns-saved-row .lns-btn { min-height: 22px; font-size: 11px; }
 }
+.lns-row-top { grid-template-columns: auto auto minmax(0, 1fr) auto; }
