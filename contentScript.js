@@ -45,6 +45,10 @@
       seenKeys: new Set(),
     },
     actionQueue: [],
+    tagFilter: "",
+    selectedKeys: new Set(),
+    savedSearches: [],
+    snapshotBadges: {},
     queueNameCache: {},
     queueNameEnriching: false,
     queueNamePending: {},
@@ -109,6 +113,8 @@
   const DIAGNOSTIC_STORAGE_KEY = "lns_diagnostic_v1";
   const PENDING_REOPEN_STORAGE_KEY = "lns_pending_reopen_v1";
   const COOLDOWN_STORAGE_KEY = "lns_cooldown_v1";
+  const SAVED_SEARCHES_STORAGE_KEY = "lns_saved_searches_v1";
+  const SNAPSHOT_STORAGE_KEY = "lns_snapshot_v1";
   // Teto de segurança por varredura (endurecimento anti-ban de
   // 22/12/2026): 500 perfis, com parcial honesto ao parar nele.
   const MAX_NETWORK_PROFILES = 500;
@@ -231,7 +237,10 @@
     });
 
     const loaded = payload?.[CONTACT_META_STORAGE_KEY];
-    state.contactMeta = loaded && typeof loaded === "object" ? loaded : {};
+    // Migração aditiva 0.2.0 -> 0.3.0: status/notas preservados.
+    state.contactMeta = Shared?.migrateContactMeta
+      ? Shared.migrateContactMeta(loaded)
+      : (loaded && typeof loaded === "object" ? loaded : {});
   }
 
   async function loadUiPrefs() {
@@ -295,6 +304,74 @@
     await new Promise((resolve) => {
       storage.set({ [CONTACT_META_STORAGE_KEY]: state.contactMeta }, () => resolve());
     });
+  }
+
+  async function loadSavedSearches() {
+    const storage = getStorageApi();
+    if (!storage) return;
+    const payload = await new Promise((resolve) => {
+      storage.get([SAVED_SEARCHES_STORAGE_KEY], (result) => resolve(result || {}));
+    });
+    state.savedSearches = Shared?.validateSavedSearches
+      ? Shared.validateSavedSearches(payload?.[SAVED_SEARCHES_STORAGE_KEY])
+      : [];
+  }
+
+  async function saveSavedSearches() {
+    const storage = getStorageApi();
+    if (!storage) return;
+    await new Promise((resolve) => {
+      storage.set({ [SAVED_SEARCHES_STORAGE_KEY]: state.savedSearches }, () => resolve());
+    });
+  }
+
+  function todayIsoLocal() {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  }
+
+  function formatReminderLabel(reminder) {
+    const stateInfo = Shared?.reminderState ? Shared.reminderState(reminder, todayIsoLocal()) : { kind: "none", days: 0 };
+    if (stateInfo.kind === "overdue") {
+      return t(`Lembrete vencido há ${Math.abs(stateInfo.days)}d`, `Reminder ${Math.abs(stateInfo.days)}d overdue`);
+    }
+    if (stateInfo.kind === "today") return t("Lembrete hoje", "Reminder today");
+    if (stateInfo.kind === "future") return `${t("Lembrete", "Reminder")} ${reminder}`;
+    return "";
+  }
+
+  async function updateSnapshotAfterScan(mode) {
+    state.snapshotBadges = {};
+    if (!Shared?.diffSnapshot || state.matches.length === 0) return "";
+    const storage = getStorageApi();
+    if (!storage) return "";
+    const key = Shared.snapshotKey(mode, state.targetArea);
+    const payload = await new Promise((resolve) => {
+      storage.get([SNAPSHOT_STORAGE_KEY], (result) => resolve(result || {}));
+    });
+    const all = payload?.[SNAPSHOT_STORAGE_KEY] && typeof payload[SNAPSHOT_STORAGE_KEY] === "object"
+      ? payload[SNAPSHOT_STORAGE_KEY] : {};
+    const rows = state.matches.map((row) => ({
+      publicIdentifier: row.publicIdentifier || row.sourceIdentifier || buildProfileKey(row),
+      name: getDisplayNameForRow(row),
+      headline: row.headline || "",
+    }));
+    const diff = Shared.diffSnapshot(all[key], rows);
+    diff.newKeys.forEach((k) => { state.snapshotBadges[k] = "new"; });
+    diff.changed.forEach((item) => { state.snapshotBadges[item.key] = "changed"; });
+    all[key] = Shared.mergeSnapshot(all[key], rows, new Date().toISOString());
+    await new Promise((resolve) => {
+      storage.set({ [SNAPSHOT_STORAGE_KEY]: all }, () => resolve());
+    });
+    if (!diff.hasPrevious) return "";
+    if (diff.newKeys.length === 0 && diff.changed.length === 0) {
+      return t("Desde a última varredura desta busca: ninguém novo nem mudou de headline.", "Since the last scan of this search: nobody new and no headline changes.");
+    }
+    return t(
+      `Desde a última varredura desta busca: ${diff.newKeys.length} novo(s), ${diff.changed.length} mudou(aram) de headline (marcados na lista).`,
+      `Since the last scan of this search: ${diff.newKeys.length} new, ${diff.changed.length} changed headline (marked in the list).`
+    );
   }
 
   function recordLastError(message) {
@@ -738,12 +815,12 @@
   function getMetaForRow(row) {
     const key = buildProfileKey(row);
     if (!key) {
-      return { key: "", status: "novo", note: "" };
+      return { key: "", status: "novo", note: "", tags: [], reminder: "", name: "", profileUrl: "", connectedOn: "" };
     }
-    const meta = state.contactMeta[key] || {};
-    const status = CONTACT_STATUS_ORDER.includes(meta.status) ? meta.status : "novo";
-    const note = normalizeText(meta.note || "");
-    return { key, status, note };
+    const meta = Shared?.normalizeContactMeta
+      ? Shared.normalizeContactMeta(state.contactMeta[key])
+      : { status: "novo", note: "", tags: [], reminder: "", name: "", profileUrl: "", connectedOn: "" };
+    return { key, ...meta };
   }
 
   function getNextStatus(currentStatus) {
@@ -1232,16 +1309,16 @@
     createOverlay();
   }
 
-  function openNoteDialog(initialValue) {
+  function openNoteDialog(initialValue, options = {}) {
     return new Promise((resolve) => {
       const host = refs.overlay || document.body;
       const backdrop = document.createElement("div");
       backdrop.className = "lns-note-backdrop";
       backdrop.innerHTML = `
-        <div class="lns-note-modal" role="dialog" aria-modal="true" aria-label="${t("Nota para este contato", "Note for this contact")}">
-          <h3 class="lns-note-title">${t("Nota para este contato", "Note for this contact")}</h3>
-          <p class="lns-note-subtitle">${t("Deixe vazio para remover a nota", "Leave empty to remove the note")}</p>
-          <input class="lns-note-input" type="text" />
+        <div class="lns-note-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(options.title || t("Nota para este contato", "Note for this contact"))}">
+          <h3 class="lns-note-title">${escapeHtml(options.title || t("Nota para este contato", "Note for this contact"))}</h3>
+          <p class="lns-note-subtitle">${escapeHtml(options.subtitle || t("Deixe vazio para remover a nota", "Leave empty to remove the note"))}</p>
+          <input class="lns-note-input" type="${options.inputType === "date" ? "date" : "text"}" />
           <div class="lns-note-actions">
             <button class="lns-btn" type="button" data-note-cancel>${t("Cancelar", "Cancel")}</button>
             <button class="lns-btn lns-btn-primary" type="button" data-note-save>${t("Salvar", "Save")}</button>
@@ -1312,13 +1389,16 @@
   }
 
   function getFilteredMatches() {
+    let rows = state.matches;
     if (state.viewFilter === "high") {
-      return state.matches.filter((item) => item.affinity >= 90);
+      rows = rows.filter((item) => item.affinity >= 90);
+    } else if (state.viewFilter === "medium") {
+      rows = rows.filter((item) => item.affinity >= 60 && item.affinity < 90);
     }
-    if (state.viewFilter === "medium") {
-      return state.matches.filter((item) => item.affinity >= 60 && item.affinity < 90);
+    if (state.tagFilter && Shared?.metaHasTag) {
+      rows = rows.filter((item) => Shared.metaHasTag(getMetaForRow(item), state.tagFilter));
     }
-    return state.matches;
+    return rows;
   }
 
   function getSortedMatches(items) {
@@ -1789,34 +1869,40 @@
   }
 
   function buildActionQueue() {
-    const queue = [];
+    const entries = [];
+    const seen = new Set();
     for (const row of state.matches) {
       const meta = getMetaForRow(row);
-      let label = "";
-      if (meta.status === "followup") {
-        label = meta.note
-          ? t("Executar follow-up", "Execute follow-up")
-          : t("Follow-up sem nota", "Follow-up without note");
-      } else if (meta.status === "contatado" && !meta.note) {
-        label = t("Registrar próximo passo", "Register next step");
-      } else if (meta.status === "novo" && Number(row.affinity || 0) >= 90) {
-        label = t("Primeiro contato", "First outreach");
-      }
-
-      if (!label) {
-        continue;
-      }
-
-      queue.push({
-        key: buildProfileKey(row),
+      seen.add(meta.key);
+      entries.push({
+        ...meta,
         name: getDisplayNameForQueue(row),
         profileUrl: getSafeProfilePath(row),
-        label,
+        affinity: row.affinity,
       });
     }
-
-    queue.sort((a, b) => normalizeText(a.name).localeCompare(normalizeText(b.name), "pt-BR", { sensitivity: "base" }));
-    return queue.slice(0, 8);
+    // Contatos importados/organizados fora da varredura atual também
+    // entram na fila se tiverem lembrete ou follow-up pendente.
+    for (const [key, rawMeta] of Object.entries(state.contactMeta || {})) {
+      if (seen.has(key)) continue;
+      const meta = Shared?.normalizeContactMeta ? Shared.normalizeContactMeta(rawMeta) : rawMeta;
+      entries.push({ ...meta, key, affinity: 0 });
+    }
+    const items = Shared?.buildActionQueueItems
+      ? Shared.buildActionQueueItems(entries, todayIsoLocal(), 12)
+      : [];
+    return items.map((item) => ({
+      ...item,
+      label: item.reason === "reminder-overdue"
+        ? formatReminderLabel(item.reminder)
+        : item.reason === "reminder-today"
+          ? t("Follow-up de hoje", "Follow-up due today")
+          : item.reason === "followup"
+            ? (item.note ? t("Executar follow-up", "Execute follow-up") : t("Follow-up sem nota", "Follow-up without note"))
+            : item.reason === "next-step"
+              ? t("Registrar próximo passo", "Register next step")
+              : t("Primeiro contato", "First outreach"),
+    }));
   }
 
   function renderActionQueue() {
@@ -1890,9 +1976,9 @@
     URL.revokeObjectURL(url);
   }
 
-  function exportVisibleCsv() {
-    const rows = getVisibleRows();
-    const header = ["name", "headline", "affinity", "source", "status", "note", "profileUrl"];
+  function exportVisibleCsv(rowsInput) {
+    const rows = Array.isArray(rowsInput) ? rowsInput : getVisibleRows();
+    const header = ["name", "headline", "affinity", "source", "status", "note", "tags", "reminder", "connectedOn", "profileUrl"];
     const lines = [header.map(toCsvValue).join(",")];
 
     rows.forEach((row) => {
@@ -1904,6 +1990,9 @@
         toCsvValue(row.source || "Rede"),
         toCsvValue(meta.status),
         toCsvValue(meta.note),
+        toCsvValue((meta.tags || []).join("; ")),
+        toCsvValue(meta.reminder || ""),
+        toCsvValue(meta.connectedOn || ""),
         toCsvValue(getSafeProfilePath(row)),
       ].join(","));
     });
@@ -1912,8 +2001,8 @@
     downloadTextFile(`linkedin-networking-${stamp}.csv`, lines.join("\n"), "text/csv;charset=utf-8");
   }
 
-  function exportVisibleJson() {
-    const rows = getVisibleRows().map((row) => {
+  function exportVisibleJson(rowsInput) {
+    const rows = (Array.isArray(rowsInput) ? rowsInput : getVisibleRows()).map((row) => {
       const meta = getMetaForRow(row);
       return {
         name: row.name,
@@ -1922,6 +2011,9 @@
         source: row.source || "Rede",
         status: meta.status,
         note: meta.note,
+        tags: meta.tags || [],
+        reminder: meta.reminder || "",
+        connectedOn: meta.connectedOn || "",
         profileUrl: getSafeProfilePath(row),
         publicIdentifier: row.publicIdentifier || "",
       };
@@ -2810,7 +2902,11 @@
         saveUiPrefs().catch(() => {});
       }
 
-      const noticeSuffix = state.truncationNotice ? ` ${state.truncationNotice}` : "";
+      const snapshotText = state.verificationDetected
+        ? ""
+        : await updateSnapshotAfterScan(mode).catch(() => "");
+      const noticeSuffix = (state.truncationNotice ? ` ${state.truncationNotice}` : "")
+        + (snapshotText ? ` ${snapshotText}` : "");
       if (state.verificationDetected) {
         updateStatus(
           `${t("Parcial", "Partial")} (${mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")}). `
@@ -4003,9 +4099,20 @@
     const meta = getMetaForRow(row);
     const statusLabel = getStatusLabel(meta.status);
     const noteLabel = meta.note ? t("Editar nota", "Edit note") : t("Nota", "Note");
+    const tagPills = (meta.tags || []).map((tag) => `<span class="lns-tag-pill" style="--lns-tag:${escapeHtml(Shared?.tagColor ? Shared.tagColor(tag) : "#4d5b6a")}">${escapeHtml(tag)}</span>`).join("");
+    const reminderLabel = meta.reminder ? formatReminderLabel(meta.reminder) : "";
+    const snapshotBadge = state.snapshotBadges[meta.key] === "new"
+      ? `<span class="lns-snapshot-pill">${t("Novo desde a última", "New since last scan")}</span>`
+      : state.snapshotBadges[meta.key] === "changed"
+        ? `<span class="lns-snapshot-pill">${t("Mudou de headline", "Headline changed")}</span>`
+        : "";
+    const selected = state.selectedKeys.has(meta.key);
     return `
       <article class="lns-row">
         <div class="lns-row-top">
+          <label class="lns-select-wrap" title="${t("Selecionar para ação em lote", "Select for bulk action")}">
+            <input type="checkbox" data-select-row="${escapeHtml(meta.key)}" ${selected ? "checked" : ""} aria-label="${t("Selecionar", "Select")} ${escapeHtml(displayName)}" />
+          </label>
           <div class="lns-avatar-wrap">
             <div class="lns-avatar-fallback" aria-hidden="true">${escapeHtml(getInitials(displayName))}</div>
             ${row.avatarUrl && (!Shared || Shared.isSafeAvatarUrl(row.avatarUrl))
@@ -4024,11 +4131,16 @@
             <span class="lns-source-pill">${escapeHtml(sourceLabel)}</span>
             ${degreeLabel ? `<span class="lns-source-pill">${escapeHtml(degreeLabel)}</span>` : ""}
             <span class="lns-status-pill" data-status="${escapeHtml(meta.status)}">${escapeHtml(statusLabel)}</span>
+            ${snapshotBadge}
+            ${reminderLabel ? `<span class="lns-reminder-pill">${escapeHtml(reminderLabel)}</span>` : ""}
+            ${tagPills}
           </div>
           <div class="lns-actions">
             <a class="lns-btn lns-btn-row" href="${profilePath}" target="_blank" rel="noopener noreferrer"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14L21 3"/><path d="M21 3h-7"/><path d="M21 3v7"/><path d="M14 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg><span>${t("Perfil", "Profile")}</span></a>
             <button class="lns-btn lns-btn-row" type="button" data-cycle-status="${escapeHtml(meta.key)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.5-6.4"/><path d="M21 4v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.4"/><path d="M3 20v-5h5"/></svg><span>${t("Status", "Status")}</span></button>
             <button class="lns-btn lns-btn-row" type="button" data-edit-note="${escapeHtml(meta.key)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg><span>${noteLabel}</span></button>
+            <button class="lns-btn lns-btn-row" type="button" data-edit-tags="${escapeHtml(meta.key)}"><span>${t("Tags", "Tags")}</span></button>
+            <button class="lns-btn lns-btn-row" type="button" data-edit-reminder="${escapeHtml(meta.key)}"><span>${meta.reminder ? t("Lembrete ✓", "Reminder ✓") : t("Lembrete", "Reminder")}</span></button>
             <button class="lns-btn lns-btn-row" type="button" data-copy-link="${escapeHtml(profilePath)}"><svg class="lns-btn-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>${t("Copiar", "Copy")}</span></button>
           </div>
         </div>
@@ -4135,7 +4247,7 @@
 
   function exportContactBackup() {
     const backup = Shared
-      ? Shared.buildContactBackup(state.contactMeta)
+      ? Shared.buildContactBackup(state.contactMeta, undefined, state.savedSearches)
       : { type: "lns-contact-backup", version: 1, exportedAt: new Date().toISOString(), contactMeta: state.contactMeta };
     const stamp = new Date().toISOString().slice(0, 10);
     downloadTextFile(
@@ -4144,8 +4256,8 @@
       "application/json;charset=utf-8"
     );
     updateStatus(t(
-      "Backup de status e notas exportado. Guarde o arquivo: é ele que restaura seu mini-CRM.",
-      "Status and notes backup exported. Keep the file: it is what restores your mini-CRM."
+      "Backup exportado (status, notas, tags, lembretes e buscas salvas). Guarde o arquivo: é ele que restaura seu mini-CRM.",
+      "Backup exported (statuses, notes, tags, reminders, and saved searches). Keep the file: it is what restores your mini-CRM."
     ));
   }
 
@@ -4174,6 +4286,13 @@
       return;
     }
     state.contactMeta = { ...state.contactMeta, ...result.contactMeta };
+    if (Array.isArray(result.savedSearches) && result.savedSearches.length && Shared?.upsertSavedSearch) {
+      result.savedSearches.forEach((entry) => {
+        state.savedSearches = Shared.upsertSavedSearch(state.savedSearches, entry);
+      });
+      await saveSavedSearches();
+      renderSavedSearches();
+    }
     await saveContactMeta();
     renderResults();
     updateStatus(
@@ -4219,6 +4338,63 @@
         "I could not copy the diagnostics. Try again."
       ));
     }
+  }
+
+  function renderSavedSearches() {
+    if (!refs.savedSearchSelect) return;
+    const current = refs.savedSearchSelect.value;
+    refs.savedSearchSelect.innerHTML = `<option value="">${t("Buscas salvas...", "Saved searches...")}</option>`
+      + state.savedSearches.map((entry, index) => `<option value="${index}">${escapeHtml(entry.name)} (${entry.mode === "market" ? t("Mercado", "Market") : t("Rede", "Network")})</option>`).join("");
+    refs.savedSearchSelect.value = current;
+  }
+
+  function renderTagFilter() {
+    if (!refs.tagFilterSelect) return;
+    const tags = Shared?.allTags ? Shared.allTags(state.contactMeta) : [];
+    if (state.tagFilter && !tags.some((tag) => tag.toLowerCase() === state.tagFilter.toLowerCase())) {
+      state.tagFilter = "";
+    }
+    refs.tagFilterSelect.innerHTML = `<option value="">${t("Todas as tags", "All tags")}</option>`
+      + tags.map((tag) => `<option value="${escapeHtml(tag)}" ${tag === state.tagFilter ? "selected" : ""}>${escapeHtml(tag)}</option>`).join("");
+  }
+
+  function renderBulkBar() {
+    if (!refs.bulkBar) return;
+    const count = state.selectedKeys.size;
+    refs.bulkBar.hidden = count === 0;
+    if (refs.bulkCount) {
+      refs.bulkCount.textContent = `${count} ${t("selecionado(s)", "selected")}`;
+    }
+  }
+
+  function selectedRows() {
+    return state.matches.filter((row) => state.selectedKeys.has(buildProfileKey(row)));
+  }
+
+  async function importConnectionsCsvFile(file) {
+    if (!file || !Shared?.parseConnectionsCsv) return;
+    let parsed = null;
+    try {
+      parsed = Shared.parseConnectionsCsv(await file.text());
+    } catch (_) {
+      parsed = null;
+    }
+    if (!parsed?.ok) {
+      updateStatus(t(
+        "Não reconheci esse arquivo como o Connections.csv do LinkedIn. Baixe em Configurações > Privacidade de dados > Obter uma cópia dos seus dados e tente de novo.",
+        "I did not recognize this file as LinkedIn's Connections.csv. Download it under Settings > Data privacy > Get a copy of your data and try again."
+      ));
+      return;
+    }
+    const merged = Shared.mergeImportedContacts(state.contactMeta, parsed.contacts);
+    state.contactMeta = merged.contactMeta;
+    await saveContactMeta();
+    renderTagFilter();
+    renderResults();
+    updateStatus(t(
+      `Connections.csv importado: ${merged.added} novo(s), ${merged.updated} atualizado(s) no mini-CRM, sem apagar status/notas/tags. O arquivo oficial não traz e-mail, empresa nem cargo — importei só nome, URL e data de conexão.`,
+      `Connections.csv imported: ${merged.added} new, ${merged.updated} updated in the mini-CRM, without erasing statuses/notes/tags. The official file has no email, company, or title — I imported only name, URL, and connection date.`
+    ));
   }
 
   function createOverlay() {
@@ -4273,12 +4449,20 @@
                 <button id="lns-backup-export" class="lns-btn" type="button">${t("Exportar backup (status/notas)", "Export backup (status/notes)")}</button>
                 <button id="lns-backup-import" class="lns-btn" type="button">${t("Importar backup", "Import backup")}</button>
                 <input id="lns-backup-file" type="file" accept="application/json,.json" hidden />
+                <button id="lns-connections-import" class="lns-btn" type="button">${t("Importar Connections.csv oficial", "Import official Connections.csv")}</button>
+                <input id="lns-connections-file" type="file" accept=".csv,text/csv" hidden />
                 <button id="lns-diagnostic" class="lns-btn" type="button">${t("Copiar diagnóstico", "Copy diagnostics")}</button>
                 <button id="lns-highlight-btn" class="lns-btn" type="button" disabled>${t("Destaque off", "Highlight off")}</button>
               </div>
             </details>
           </div>
           <p class="lns-query-hint">${t("Vírgula separa alternativas (OU). Use -termo para excluir. Ex.: devops, sre -junior", "Comma separates alternatives (OR). Use -term to exclude. E.g., devops, sre -junior")}</p>
+          <div class="lns-saved-row">
+            <select id="lns-saved-search" class="lns-lang-select" aria-label="${t("Buscas salvas", "Saved searches")}"></select>
+            <button id="lns-saved-run" class="lns-btn" type="button">${t("Executar", "Run")}</button>
+            <button id="lns-saved-save" class="lns-btn" type="button">${t("Salvar busca atual", "Save current search")}</button>
+            <button id="lns-saved-delete" class="lns-btn" type="button">${t("Excluir", "Delete")}</button>
+          </div>
         </section>
 
         <section class="lns-summary">
@@ -4336,7 +4520,22 @@
             <div class="lns-sort">
               <button id="lns-sort-affinity" class="lns-tab lns-tab-sort is-active" type="button">${t("Afinidade", "Affinity")} ↓</button>
               <button id="lns-sort-name" class="lns-tab lns-tab-sort" type="button">${t("Nome", "Name")}</button>
+              <select id="lns-tag-filter" class="lns-lang-select" aria-label="${t("Filtrar por tag", "Filter by tag")}"></select>
             </div>
+          </div>
+          <div id="lns-bulk-bar" class="lns-bulk-bar" hidden>
+            <strong id="lns-bulk-count">0</strong>
+            <select id="lns-bulk-status" class="lns-lang-select" aria-label="${t("Status em lote", "Bulk status")}">
+              <option value="">${t("Status...", "Status...")}</option>
+              <option value="novo">${t("Novo", "New")}</option>
+              <option value="contatado">${t("Contatado", "Contacted")}</option>
+              <option value="followup">Follow-up</option>
+              <option value="qualificado">${t("Qualificado", "Qualified")}</option>
+            </select>
+            <input id="lns-bulk-tag" type="text" placeholder="${t("Tag para adicionar", "Tag to add")}" />
+            <button id="lns-bulk-apply" class="lns-btn" type="button">${t("Aplicar", "Apply")}</button>
+            <button id="lns-bulk-export" class="lns-btn" type="button">${t("Exportar selecionados (CSV)", "Export selected (CSV)")}</button>
+            <button id="lns-bulk-clear" class="lns-btn" type="button">${t("Limpar seleção", "Clear selection")}</button>
           </div>
           <details class="lns-action-queue">
             <summary class="lns-action-title">${t("Ação hoje", "Today action")} <span id="lns-action-queue-count">0</span></summary>
@@ -4390,6 +4589,20 @@
     refs.backupImportButton = overlay.querySelector("#lns-backup-import");
     refs.backupFileInput = overlay.querySelector("#lns-backup-file");
     refs.diagnosticButton = overlay.querySelector("#lns-diagnostic");
+    refs.connectionsImportButton = overlay.querySelector("#lns-connections-import");
+    refs.connectionsFileInput = overlay.querySelector("#lns-connections-file");
+    refs.savedSearchSelect = overlay.querySelector("#lns-saved-search");
+    refs.savedRunButton = overlay.querySelector("#lns-saved-run");
+    refs.savedSaveButton = overlay.querySelector("#lns-saved-save");
+    refs.savedDeleteButton = overlay.querySelector("#lns-saved-delete");
+    refs.tagFilterSelect = overlay.querySelector("#lns-tag-filter");
+    refs.bulkBar = overlay.querySelector("#lns-bulk-bar");
+    refs.bulkCount = overlay.querySelector("#lns-bulk-count");
+    refs.bulkStatus = overlay.querySelector("#lns-bulk-status");
+    refs.bulkTag = overlay.querySelector("#lns-bulk-tag");
+    refs.bulkApply = overlay.querySelector("#lns-bulk-apply");
+    refs.bulkExport = overlay.querySelector("#lns-bulk-export");
+    refs.bulkClear = overlay.querySelector("#lns-bulk-clear");
     refs.onboardingBanner = overlay.querySelector("#lns-onboarding");
     refs.onboardingDismiss = overlay.querySelector("#lns-onboarding-dismiss");
     refs.noticeBanner = overlay.querySelector("#lns-notice");
@@ -4578,6 +4791,83 @@
       await importContactBackupFile(file);
     });
     refs.diagnosticButton?.addEventListener("click", copyDiagnosticReport);
+    refs.connectionsImportButton?.addEventListener("click", () => refs.connectionsFileInput?.click());
+    refs.connectionsFileInput?.addEventListener("change", async () => {
+      const file = refs.connectionsFileInput.files?.[0];
+      refs.connectionsFileInput.value = "";
+      await importConnectionsCsvFile(file);
+    });
+    refs.savedSaveButton?.addEventListener("click", async () => {
+      const query = normalizeText(refs.areaInput?.value || "");
+      if (!query) {
+        updateStatus(t("Digite um nicho antes de salvar a busca.", "Type a niche before saving the search."));
+        return;
+      }
+      const name = await openNoteDialog(query, {
+        title: t("Nome da busca salva", "Saved search name"),
+        subtitle: t("Ex.: DevOps BR, cPanel. Executar continua manual, sem agendamento.", "E.g., DevOps BR, cPanel. Running stays manual, never scheduled."),
+      });
+      if (!name) return;
+      state.savedSearches = Shared.upsertSavedSearch(state.savedSearches, {
+        name, query, mode: state.sourceMode,
+      });
+      await saveSavedSearches();
+      renderSavedSearches();
+      updateStatus(`${t("Busca salva", "Search saved")}: ${name}.`);
+    });
+    refs.savedDeleteButton?.addEventListener("click", async () => {
+      const entry = state.savedSearches[Number(refs.savedSearchSelect?.value)];
+      if (!entry) return;
+      state.savedSearches = Shared.removeSavedSearch(state.savedSearches, entry.name);
+      await saveSavedSearches();
+      renderSavedSearches();
+      updateStatus(`${t("Busca excluída", "Search deleted")}: ${entry.name}.`);
+    });
+    refs.savedRunButton?.addEventListener("click", () => {
+      const entry = state.savedSearches[Number(refs.savedSearchSelect?.value)];
+      if (!entry) {
+        updateStatus(t("Escolha uma busca salva para executar.", "Pick a saved search to run."));
+        return;
+      }
+      if (refs.areaInput) refs.areaInput.value = entry.query;
+      state.targetArea = entry.query;
+      if (entry.mode !== getCurrentPageKind()) {
+        navigateKeepingPanel(entry.mode, entry.mode === "market" ? TARGET_MARKET_URL : TARGET_NETWORK_URL).catch(() => {});
+        return;
+      }
+      runScanner().catch(() => {});
+    });
+    refs.tagFilterSelect?.addEventListener("change", () => {
+      state.tagFilter = normalizeText(refs.tagFilterSelect.value || "");
+      renderResults();
+    });
+    refs.bulkApply?.addEventListener("click", async () => {
+      const status = normalizeText(refs.bulkStatus?.value || "");
+      const tag = normalizeText(refs.bulkTag?.value || "");
+      if (!status && !tag) {
+        updateStatus(t("Escolha um status ou digite uma tag para aplicar em lote.", "Pick a status or type a tag to apply in bulk."));
+        return;
+      }
+      const result = Shared.applyBulkToMeta(state.contactMeta, [...state.selectedKeys], {
+        status, addTags: tag ? [tag] : [],
+      });
+      state.contactMeta = result.contactMeta;
+      await saveContactMeta();
+      renderTagFilter();
+      renderResults();
+      updateStatus(`${result.changed} ${t("contato(s) atualizados em lote (só organização local, nada foi feito na sua conta).", "contact(s) updated in bulk (local organization only, nothing was done on your account).")}`);
+    });
+    refs.bulkExport?.addEventListener("click", () => {
+      const rows = selectedRows();
+      if (rows.length === 0) return;
+      exportVisibleCsv(rows);
+      updateStatus(`${rows.length} ${t("selecionado(s) exportados em CSV.", "selected exported as CSV.")}`);
+    });
+    refs.bulkClear?.addEventListener("click", () => {
+      state.selectedKeys.clear();
+      renderBulkBar();
+      renderResults();
+    });
     refs.onboardingDismiss?.addEventListener("click", () => {
       state.onboardingDismissed = true;
       updateOnboarding();
@@ -4598,6 +4888,15 @@
         target.remove();
       }
     }, true);
+    refs.list.addEventListener("change", (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement) || !target.hasAttribute("data-select-row")) return;
+      const key = normalizeIdentifier(target.getAttribute("data-select-row") || "");
+      if (!key) return;
+      if (target.checked) state.selectedKeys.add(key);
+      else state.selectedKeys.delete(key);
+      renderBulkBar();
+    });
     refs.list.addEventListener("click", async (event) => {
       const target = event.target;
       if (!(target instanceof Element)) {
@@ -4613,9 +4912,8 @@
         const current = state.contactMeta[key] || {};
         const nextStatus = getNextStatus(current.status || "novo");
         state.contactMeta[key] = {
-          ...current,
+          ...Shared.normalizeContactMeta(current),
           status: nextStatus,
-          note: normalizeText(current.note || ""),
         };
         await saveContactMeta();
         renderResults();
@@ -4636,13 +4934,50 @@
           return;
         }
         state.contactMeta[key] = {
-          ...current,
-          status: CONTACT_STATUS_ORDER.includes(current.status) ? current.status : "novo",
+          ...Shared.normalizeContactMeta(current),
           note: normalizeText(entered),
         };
         await saveContactMeta();
         renderResults();
         updateStatus(t("Nota atualizada.", "Note updated."));
+        return;
+      }
+
+      const tagsButton = target.closest("[data-edit-tags]");
+      if (tagsButton) {
+        const key = normalizeIdentifier(tagsButton.getAttribute("data-edit-tags") || "");
+        if (!key) return;
+        const current = Shared.normalizeContactMeta(state.contactMeta[key]);
+        const entered = await openNoteDialog(current.tags.join(", "), {
+          title: t("Tags deste contato", "Tags for this contact"),
+          subtitle: t("Separe por vírgula. Ex.: cliente, devops, vip. Vazio remove todas.", "Comma-separated. E.g., client, devops, vip. Empty removes all."),
+        });
+        if (entered === null) return;
+        state.contactMeta[key] = { ...current, tags: Shared.normalizeTags(entered) };
+        await saveContactMeta();
+        renderTagFilter();
+        renderResults();
+        updateStatus(t("Tags atualizadas.", "Tags updated."));
+        return;
+      }
+
+      const reminderButton = target.closest("[data-edit-reminder]");
+      if (reminderButton) {
+        const key = normalizeIdentifier(reminderButton.getAttribute("data-edit-reminder") || "");
+        if (!key) return;
+        const current = Shared.normalizeContactMeta(state.contactMeta[key]);
+        const entered = await openNoteDialog(current.reminder, {
+          title: t("Lembrete de follow-up", "Follow-up reminder"),
+          subtitle: t("Data em que este contato entra na fila Ação hoje. Vazio remove. Sem notificação externa.", "Date this contact enters the Today action queue. Empty removes it. No external notification."),
+          inputType: "date",
+        });
+        if (entered === null) return;
+        state.contactMeta[key] = { ...current, reminder: Shared.normalizeReminderDate(entered) };
+        await saveContactMeta();
+        renderResults();
+        updateStatus(state.contactMeta[key].reminder
+          ? `${t("Lembrete marcado para", "Reminder set for")} ${state.contactMeta[key].reminder}.`
+          : t("Lembrete removido.", "Reminder removed."));
         return;
       }
 
@@ -4713,6 +5048,7 @@
       loadUiPrefs().catch(() => {}),
       loadPersistedDiagnostic().catch(() => {}),
       loadCooldown().catch(() => {}),
+      loadSavedSearches().catch(() => {}),
     ]).finally(() => {
         const effectiveLang = isEnglishUi() ? "en" : "pt";
         if (effectiveLang !== overlayLangAtCreate) {
@@ -4733,6 +5069,9 @@
         if (currentCooldownState().active && !state.loading) {
           updateStatus(cooldownStatusMessage(currentCooldownState()));
         }
+        renderSavedSearches();
+        renderTagFilter();
+        renderBulkBar();
         updateSummary();
         updateOnboarding();
         updateNotice();
